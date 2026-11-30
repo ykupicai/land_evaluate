@@ -1,0 +1,308 @@
+"""案件成果歸檔上 NAS（CLAUDE.md「案件生命週期與NAS歸檔」⑤ 的固化工具，2026-11-30）。
+
+把本機 outputs/<案> 依 NAS 案件整理規則分流進標準結構（00_案件索引／01_原始資料／02_GIS工作／
+03_評估成果／05_評估歷程），只複製、不覆寫、逐檔 MD5 驗證；**不刪本機**（刪不刪由使用者決定）。
+整理規則本身屬 NAS整理 專案；本工具只照該規則與使用者在本專案定案的做法執行，規則有變請同步這裡。
+
+兩個子命令：
+  plan  只讀：建議案號（類別×縣市×年各自編序號，2026-11-27 使用者定案「照實務」）、
+        列出 NAS 上疑似同標的舊案、印出檔案分流統計。
+  run   實際複製。--target 給 NAS 相對路徑（可用 plan 建議的那個，或既有案件＝併入舊案）。
+
+用法：
+  python -X utf8 scripts/archive_to_nas.py plan --case <本機案名> --category SWF --title 臺南後壁南海段社福評估
+  python -X utf8 scripts/archive_to_nas.py run  --case <本機案名> --target "02非都市土地\\004社福機構\\臺南市\\2026…_EV-NUR-SWF-TNN-2026-002_…"
+      [--sub <方案名>]   同一 NAS 案件放第二個本機方案（GIS 放 02_GIS工作\\<方案>\\、其餘檔名加前綴）
+
+坑（2026-11-27 首次大批歸檔實踩，皆已內建）：
+  ‧ NAS 路徑一律 \\\\ 開頭（單反斜線會靜默寫進 C:\\192.168…）。
+  ‧ qgz 與其引用檔維持原相對配置（拆開會讓 NAS 上的 qgz 缺圖層）；.aux.xml 跟著影像本體走。
+  ‧ shp 檔組任一成員與既有檔衝突 → 整組加尾碼，不可只換 .dbf（會拆散檔組）。
+  ‧ 案件內任何位置已有相同內容（MD5）就不再複製；同名不同內容不覆寫，改加尾碼或移 05。
+  ‧ 檔名含「備份／backup」的簡報 → 05_評估歷程；產線工作檔（腳本、出圖清單、.dump.txt、log、
+    圖磚快取、_work、_parts、_nluz_out 暫存）不入案。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import shutil
+import sys
+import zipfile
+from collections import Counter
+from datetime import date
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+NAS = Path(r"\\192.168.1.134\Public-TN\1. 案件統整\2. 評估案件")
+assert str(NAS).startswith("\\\\"), "NAS 路徑必須是 \\\\ 開頭的 UNC"
+
+# ── NAS 整理規則的代碼表（來源：NAS整理/claude_code_案件整理規則.md）───────────
+CAT_NUR = {"UNK": "000無明確標的", "REN": "001再生能源", "IP": "002產業園區", "RES": "003住宅開發",
+           "SWF": "004社福機構", "REL": "005宗教機構", "LFA": "006休閒農場", "ADJ": "007毗鄰擴大",
+           "SFR": "008特登工廠", "AGR": "009農業容許(非光電)", "CDP": "010變更開發計畫",
+           "EWK": "011土石方相關", "OTH": "012其它"}
+CAT_UP = {"UNK": "000無明確標的", "AGR": "001農業區變更", "IND": "002工業區變更", "ADJ": "003毗鄰擴大",
+          "SFR": "004特登工廠", "PUB": "005公共設施用地變更", "PRO": "006保護區變更",
+          "URN": "007都市更新", "OTH": "008其它"}
+COUNTY = {"臺北市": "TPE", "新北市": "NTP", "桃園市": "TAO", "臺中市": "TXG", "臺南市": "TNN",
+          "高雄市": "KHH", "新竹市": "HSZ", "嘉義市": "CYI", "基隆市": "KEE", "新竹縣": "HSQ",
+          "苗栗縣": "MIA", "彰化縣": "CHW", "南投縣": "NAN", "雲林縣": "YUN", "嘉義縣": "CYQ",
+          "屏東縣": "PIF", "宜蘭縣": "ILA", "花蓮縣": "HUA", "臺東縣": "TTT", "金門縣": "KIN",
+          "澎湖縣": "PEN", "連江縣": "LIE"}
+
+# ── 分流規則 ─────────────────────────────────────────────
+EXCL_DIR = {"_tilecache", "_work", "_parts", "__pycache__"}
+EXCL = re.compile(r"(\.py$|^05_出圖清單|\.dump\.txt$|^00_總區位圖\.png$|^_grid_bg\.png$|\.log$|^batches\.json$|"
+                  r"^sites_status\.csv$|^Thumbs\.db$|^desktop\.ini$|^~\$|^_nluz_out|進度\.json$|_backup\.)", re.I)
+BACKUP = re.compile(r"(備份|backup|_bak)", re.I)
+SHP_EXT = {".shp", ".dbf", ".shx", ".prj", ".cpg", ".qmd", ".sbn", ".sbx", ".qix", ".qpj", ".kml", ".kmz",
+           ".geojson", ".gpkg"}
+RESULT = re.compile(r"(檢核|統計|綠帶|環敏|環境敏感|周邊使用地|國土功能分區|灌排|區位圖_道路基準|計算式|環域|"
+                    r"分塊面積|連通|對帳|解析|欄位對照|聚落|坡度|臨路比對)")
+
+
+def md5(p: Path) -> str:
+    h = hashlib.md5()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def qgz_refs(q: Path) -> set:
+    """qgz 以相對路徑（./）引用的本案檔案（shp 含附屬檔）。"""
+    with zipfile.ZipFile(q) as z:
+        xml = z.read([n for n in z.namelist() if n.endswith(".qgs")][0]).decode("utf-8", "replace")
+    out = set()
+    for ds in re.findall(r"<datasource>([^<]+)</datasource>", xml):
+        p = ds.split("|")[0].replace("&amp;", "&")
+        if not p.startswith("./"):
+            continue
+        f = q.parent / p[2:]
+        if f.suffix.lower() == ".shp":
+            out.update(f.parent.glob(f.stem + ".*"))
+        elif f.exists():
+            out.add(f)
+    return {x.resolve() for x in out}
+
+
+def classify(src: Path, f: Path, refs: set, gis_sub: str) -> Path:
+    """單檔 → 案件內相對目的地（純函式，供單測）。"""
+    rel = f.relative_to(src); ext = f.suffix.lower(); n = f.name
+    if n.lower().endswith(".aux.xml"):
+        owner = f.with_name(n[:-8]).resolve()
+        return (Path("02_GIS工作") / gis_sub / rel) if owner in refs else Path("02_GIS工作") / "空照及其他" / n
+    if ext == ".qgz" or f.resolve() in refs:
+        return Path("02_GIS工作") / gis_sub / rel
+    if n == "STATE.md":
+        return Path("00_案件索引") / "STATE_產線進度與案件事實.md"
+    if n == "_SESSION_STATE.md":
+        return Path("00_案件索引") / "產線工作紀錄_SESSION_STATE.md"
+    if ext == ".pptx" and BACKUP.search(n):
+        return Path("05_評估歷程") / n.lstrip("_")
+    if "法規佐證" in rel.parts or n.startswith("法源_"):
+        return Path("01_原始資料") / "參考資料" / n
+    in_maps = any(p in rel.parts for p in ("圖檔_maxmap", "圖檔", "隔離綠帶", "緩衝綠帶"))
+    if ext == ".pptx" or (ext == ".pdf" and ("_qa" in rel.parts or rel.parent == Path("."))) or \
+       (ext in (".png", ".jpg", ".jpeg", ".rar", ".zip") and (in_maps or rel.parent == Path("."))):
+        return Path("03_評估成果") / n
+    if ext in (".json", ".txt", ".csv", ".xlsx") and (RESULT.search(n) or ("臨路評估" in rel.parts and n == "成果.xlsx")):
+        return Path("03_評估成果") / ("臨路評估成果.xlsx" if n == "成果.xlsx" else n)
+    if ext in (".xls", ".xlsx") or re.search(r"清冊|中繼檔|謄本|地籍圖|地號", n):
+        return Path("01_原始資料") / "土地清冊" / n
+    if ext in SHP_EXT or ext == ".zip" or (ext in (".csv", ".json") and len(rel.parts) > 1):
+        stem = f"{f.stem}_{rel.parts[0]}" if f.stem in ("sites", "sitemap", "features") and len(rel.parts) > 1 else f.stem
+        return Path("02_GIS工作") / "shp" / (stem + f.suffix)
+    if ext in (".tif", ".tiff", ".jpg", ".png"):
+        return Path("02_GIS工作") / "空照及其他" / n
+    return Path("01_原始資料") / "其他原始資料" / n
+
+
+def build_plan(src: Path, case: Path, sub: str = ""):
+    """回傳 (動作清單, 統計)；動作＝("複製"|"舊版移05", 來源, 目的)。不寫任何東西。"""
+    files = [p for p in src.rglob("*") if p.is_file() and not (EXCL_DIR & set(p.relative_to(src).parts))]
+    keep = [p for p in files if not EXCL.search(p.name) or (p.suffix.lower() == ".pptx" and BACKUP.search(p.name))]
+    refs = set()
+    for q in src.glob("*.qgz"):
+        refs |= qgz_refs(q)
+
+    def is_gis_set(f):
+        return f.suffix.lower() == ".qgz" or f.resolve() in refs or \
+            (f.name.lower().endswith(".aux.xml") and f.with_name(f.name[:-8]).resolve() in refs)
+
+    idx = {}
+    if case.exists():
+        for p in case.rglob("*"):
+            if p.is_file():
+                idx.setdefault(p.stat().st_size, []).append(p)
+
+    def dup_anywhere(f):
+        c = idx.get(f.stat().st_size, [])
+        return bool(c) and any(md5(x) == md5(f) for x in c)
+
+    gis_sub = sub
+    if not gis_sub:
+        for f in keep:
+            if is_gis_set(f):
+                to = case / classify(src, f, refs, "")
+                if to.exists() and md5(to) != md5(f):
+                    gis_sub = f"本機最終版_{src.name}"; break
+    targets = {f: case / classify(src, f, refs, gis_sub) for f in keep}
+    clash = {(t.parent, t.stem) for f, t in targets.items()
+             if "02_GIS工作" in t.parts and not is_gis_set(f) and t.exists() and md5(t) != md5(f)}
+    acts, stat, seen = [], Counter(), set()
+    for f in keep:
+        to = targets[f]
+        if dup_anywhere(f):
+            stat["已有相同"] += 1; continue
+        if sub and not is_gis_set(f) and "00_案件索引" not in to.parts:
+            to = to.with_name(f"{sub}_{to.name}")
+        if "02_GIS工作" in to.parts and not is_gis_set(f) and (to.parent, to.stem) in clash:
+            to = to.with_name(f"{to.stem}_本機最終版{to.suffix}"); stat["GIS同名加尾碼"] += 1
+        elif to.exists() and md5(to) != md5(f):
+            if "00_案件索引" in to.parts:
+                to = to.with_name(f"{to.stem}_本機最終版{to.suffix}"); stat["索引同名加尾碼"] += 1
+            elif f.stat().st_mtime > to.stat().st_mtime:
+                acts.append(("舊版移05", to, case / "05_評估歷程" / to.name)); stat["外層舊版移05"] += 1
+            else:
+                to = case / "05_評估歷程" / f"{f.stem}_本機最終版{f.suffix}"; stat["本機較舊入05"] += 1
+        while str(to).lower() in seen:
+            to = to.with_name(f"{to.stem}_2{to.suffix}")
+        seen.add(str(to).lower())
+        acts.append(("複製", f, to)); stat["複製"] += 1
+    stat["不入案(工作檔)"] = len(files) - len(keep)
+    stat["_gis_sub"] = gis_sub
+    return acts, stat
+
+
+def county_of(src: Path) -> str:
+    for p in (src / "cadastre" / "基地.shp", *sorted(src.glob("joined/*.shp"))):
+        if p.exists():
+            import geopandas as gpd
+            g = gpd.read_file(p, rows=1)
+            for c in ("縣市", "20251201_1"):
+                if c in g.columns:
+                    return str(g[c].iloc[0]).replace("台", "臺")
+    return ""
+
+
+def is_urban(src: Path) -> bool:
+    p = src / "cadastre" / "基地.shp"
+    if not p.exists():
+        return False
+    import geopandas as gpd
+    g = gpd.read_file(p)
+    return "使分" in g.columns and g["使分"].isna().all()
+
+
+def suggest(src: Path, category: str, title: str, when: str):
+    bucket = "01都市計畫" if is_urban(src) else "02非都市土地"
+    cats, pre = (CAT_UP, "UP") if bucket.startswith("01") else (CAT_NUR, "NUR")
+    if category not in cats:
+        raise SystemExit(f"類別代碼 {category} 不在 {bucket} 的代碼表：{', '.join(cats)}")
+    cty = county_of(src)
+    code = COUNTY.get(cty)
+    if not code:
+        raise SystemExit(f"讀不到縣市或縣市碼（{cty!r}），請手動給 --target")
+    year = when[:4]
+    folder = NAS / bucket / cats[category] / cty
+    used = []
+    if folder.exists():
+        for d in folder.iterdir():
+            m = re.search(rf"EV-{pre}-{category}-{code}-{year}-(\d{{3}})", d.name)
+            if m:
+                used.append(int(m.group(1)))
+    seq = max(used, default=0) + 1
+    name = f"{when}_EV-{pre}-{category}-{code}-{year}-{seq:03d}_{title}"
+    return Path(bucket) / cats[category] / cty / name
+
+
+def same_subject(src: Path) -> list:
+    """以段名在 NAS 兩桶找疑似同標的舊案（只列出，不自動併）。"""
+    import geopandas as gpd
+    secs = set()
+    for p in (src / "cadastre" / "基地.shp", *sorted(src.glob("joined/*.shp"))):
+        if p.exists():
+            g = gpd.read_file(p)
+            for c in ("段", "20251201_3"):
+                if c in g.columns:
+                    secs |= {re.sub(r"(段|小段)$", "", str(s)) for s in g[c].dropna().unique()}
+    hits = []
+    for b in ("01都市計畫", "02非都市土地"):
+        for d in (NAS / b).glob("*/*/*"):
+            if d.is_dir() and any(s and s in d.name for s in secs):
+                hits.append(str(d.relative_to(NAS)))
+    return sorted(hits)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    for n in ("plan", "run"):
+        p = sp.add_parser(n)
+        p.add_argument("--case", required=True, help="本機 outputs 下的案名")
+        p.add_argument("--target", help="NAS 相對路徑（run 必填；plan 可省，改用 --category/--title 建議）")
+        p.add_argument("--category", help="類別代碼（SWF／REN／OTH…，見 NAS 整理規則）")
+        p.add_argument("--title", help="案名（建議案號用）")
+        p.add_argument("--date", default=None, help="YYYYMMDD，預設取本機案名開頭日期")
+        p.add_argument("--sub", default="", help="方案名：同一 NAS 案件放第二個本機方案")
+    a = ap.parse_args(argv)
+    src = REPO / "outputs" / a.case
+    if not src.is_dir():
+        raise SystemExit(f"找不到 {src}")
+    when = a.date or (re.match(r"(\d{8})", a.case).group(1) if re.match(r"\d{8}", a.case) else date.today().strftime("%Y%m%d"))
+    if a.target:
+        target = Path(a.target)
+    elif a.cmd == "plan" and a.category and a.title:
+        target = suggest(src, a.category, a.title, when)
+    else:
+        raise SystemExit("run 需 --target；plan 需 --target 或 --category＋--title")
+    case = NAS / target
+    if not str(case).startswith("\\\\"):
+        raise SystemExit("目的地不是 \\\\ 開頭的 NAS 路徑")
+    acts, stat = build_plan(src, case, a.sub)
+    print(f"目的地：{target}（{'既有案件，併入' if case.exists() else '新建'}）")
+    print("分流：" + "、".join(f"{k}{v}" for k, v in stat.items() if v and not k.startswith("_")))
+    if stat["_gis_sub"]:
+        print(f"  GIS（qgz＋引用檔）放 02_GIS工作\\{stat['_gis_sub']}\\")
+    for a_, x, y in acts:
+        if a_ == "舊版移05" or x.suffix.lower() == ".pptx":
+            print(f"  {a_}：{x.name} → {y.relative_to(case)}")
+    if a.cmd == "plan":
+        hits = same_subject(src)
+        if hits:
+            print("疑似同標的舊案（若確為同標的，應改 --target 併入舊案或請使用者確認）：")
+            for h in hits[:15]:
+                print("  " + h)
+        else:
+            print("依段名比對 NAS 資料夾名查無舊案——⚠ 舊案資料夾名未必含段名（例：友蚋案資料夾寫地名），"
+                  "仍請以地名／業主名人工確認有無同標的舊案")
+        return 0
+    bad = 0
+    for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:
+        y.parent.mkdir(parents=True, exist_ok=True)
+        if y.exists():
+            y = y.with_name(f"{y.stem}_2{y.suffix}")
+        shutil.copy2(x, y)
+        if md5(x) != md5(y):
+            print("  ✖ MD5 不符", y); bad += 1; continue
+        if a_ == "舊版移05":
+            x.unlink()
+    log = case / "00_案件索引" / "整理紀錄.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(f"\n\n## {date.today():%Y-%m-%d} 地籍產線成果歸檔（本機 outputs\\{a.case}"
+                 + (f"，方案 {a.sub}" if a.sub else "") + "）\n"
+                 f"- 依案件整理規則分流 {stat['複製']} 檔（只複製不覆寫、MD5 逐檔驗證），與案內既有相同者 "
+                 f"{stat['已有相同']} 檔略過，產線工作檔 {stat['不入案(工作檔)']} 檔不入案。\n"
+                 + (f"- qgz 與引用檔置於 `02_GIS工作\\{stat['_gis_sub']}\\`，維持相對配置，勿當重複檔刪除。\n"
+                    if stat["_gis_sub"] else "- `02_GIS工作` 內 qgz 與其引用檔維持原相對配置，勿當重複檔刪除。\n")
+                 + (f"- 案內較舊之同名成果 {stat['外層舊版移05']} 檔移至 `05_評估歷程`。\n" if stat["外層舊版移05"] else ""))
+    print(f"完成：MD5 不符 {bad}；本機資料夾未刪（確認後由使用者決定）")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

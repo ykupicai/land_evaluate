@@ -683,6 +683,10 @@ def main():
 
     executed = execute_steps(steps, run_step, art)
     if not (executed and executed[-1] in ("parse", "STOP_MODE", "STOP_CHECK")):
+        if (fp / "sites.shp").exists():
+            # 2026-11-30：LUIMAP 臨路判定與「鄰地是否交通用地」自動對照，不一致時標出（不改原判定）
+            _run(["python", "-X", "utf8", REPO / "scripts" / "cadastral_road.py",
+                  "--case", case_dir], label="地籍臨路比對", fatal=False)
         print("\n[run_case] 基礎圖資與製圖階段完成")
         if not keep_cache:
             removed = cleanup_intermediate(case_dir)

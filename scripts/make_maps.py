@@ -1114,6 +1114,54 @@ def polygon_label(lyr, field: str = "地號", size: float = 9.0) -> None:
 NEIGH_LABEL_EXPR = "CASE WHEN \"是否基地\" = 'Y' THEN NULL ELSE \"地號\" END"
 
 
+UNREG_LABEL = "未登錄土地"
+
+
+def add_unregistered_class(lyr, attr: str) -> None:
+    """使用分區／使用地編定圖：未登錄土地（母號 ≥9000 且使分/使類空白）另給一類上色並進圖例。
+
+    起因：2026-11-18 鹿野高台段案，9999-373（3.9 公頃）等未登錄地無使分/使類，圖上一大片白，
+    讀圖的人以為缺資料。改以分類運算式把它歸為「未登錄土地」，淺灰底＋灰斜線（紋理不會被
+    strip_outlines 剝掉），圖例依圖框過濾，框內沒有就不出現。
+    ⚠ 只認母號 ≥9000：母號 <9000 的空白可能是都市土地也可能是未登錄地，無法判斷，維持不上色。"""
+    from qgis.core import (QgsCategorizedSymbolRenderer, QgsFillSymbol,
+                           QgsLinePatternFillSymbolLayer, QgsRendererCategory)
+    r = lyr.renderer()
+    if not isinstance(r, QgsCategorizedSymbolRenderer):
+        return
+    # 抽圖層時空白使分/使類已被填成內部標記 URBAN_LABEL（樣式檔設為不上色），一併視為空白
+    unreg = (f"(\"{attr}\" IS NULL OR trim(\"{attr}\") = '' OR \"{attr}\" = '{URBAN_LABEL}') "
+             f"AND regexp_match(\"地號\", '^9[0-9]{{3}}(-|$)')")
+    r.setClassAttribute(f"CASE WHEN {unreg} THEN '{UNREG_LABEL}' ELSE \"{attr}\" END")
+    sym = QgsFillSymbol.createSimple({"color": "235,235,235,255", "outline_style": "no"})
+    hatch = QgsLinePatternFillSymbolLayer()
+    hatch.setLineAngle(45); hatch.setDistance(2.2); hatch.setLineWidth(0.25)
+    hatch.setColor(QColor(150, 150, 150))
+    sym.appendSymbolLayer(hatch)
+    r.addCategory(QgsRendererCategory(UNREG_LABEL, sym, UNREG_LABEL))
+
+
+def neighbour_labeling() -> QgsVectorLayerSimpleLabeling:
+    """周邊宗地地號標註：標註點限在該宗地內（centroidInside），避免細長／環抱型鄰地的
+    質心落進基地，把鄰地地號標進紅框裡（2026-11-18 左鎮岡子林段 474-1、521-2 實見）。"""
+    pal = label_settings(NEIGH_LABEL_EXPR, is_expression=True).settings()
+    pal.centroidInside = True
+    return QgsVectorLayerSimpleLabeling(pal)
+
+
+def base_labeling_as_obstacle() -> QgsVectorLayerSimpleLabeling:
+    """基地地號標註，並把基地面設為「內部障礙物」：其他圖層（周邊地號、分區名）的標註
+    不擺進基地紅框內，放不下時 PAL 會移位或略過，不會再出現鄰地地號壓在基地上的誤讀。"""
+    from qgis.core import QgsLabelObstacleSettings
+    pal = label_settings().settings()
+    obs = pal.obstacleSettings()
+    obs.setIsObstacle(True)
+    obs.setType(QgsLabelObstacleSettings.ObstacleType.PolygonInterior)
+    obs.setFactor(2.0)                                  # 最強避讓
+    pal.setObstacleSettings(obs)
+    return QgsVectorLayerSimpleLabeling(pal)
+
+
 def load_urban_color_names(yaml_path: Path) -> dict[str, list[str]]:
     """都市計畫官方圖例 Color1(\"R,G,B\") → 分區/用地名清單（同色多名時全列出）。"""
     with yaml_path.open(encoding="utf-8") as f:
@@ -1525,7 +1573,7 @@ def save_styles(styles_dir: Path) -> None:
             tmp.setRenderer(renderer.clone())
         elif fname.startswith("基地紅框"):
             tmp.renderer().setSymbol(outline_symbol())
-            tmp.setLabeling(label_settings())
+            tmp.setLabeling(base_labeling_as_obstacle())
             tmp.setLabelsEnabled(True)
         else:
             tmp.renderer().setSymbol(outline_symbol(color="130,130,130,255", width="0.18"))
@@ -2013,7 +2061,7 @@ def _run_maps(start_qgis) -> None:
             # 基地紅框（4 張圖共用最上層，標基地地號）
             l_red = open_gpkg_layer(base_uri, "基地地籍", subset)
             l_red.renderer().setSymbol(outline_symbol())
-            l_red.setLabeling(label_settings())
+            l_red.setLabeling(base_labeling_as_obstacle())
             l_red.setLabelsEnabled(True)
 
             # maxmap：以最大化圖框重算比例尺/範圍，並算基地 dissolve 幾何供角落
@@ -2043,15 +2091,17 @@ def _run_maps(start_qgis) -> None:
             # 周邊+基地宗地上色（使用分區／使用地編定，各套使用者樣式庫 QML）
             l_nz = open_gpkg_layer(neigh_uri, "宗地-使用分區", subset)
             l_nt = open_gpkg_layer(neigh_uri, "宗地-使用地編定", subset)
-            for l, qml in ((l_nz, qml_zoning), (l_nt, qml_type)):
+            for l, qml, attr in ((l_nz, qml_zoning, "使分"), (l_nt, qml_type, "使類")):
                 _, ok = l.loadNamedStyle(qml)
                 if not ok and not qml_warned:
                     warnings.append(f"QML 套用失敗：{qml}")
                     qml_warned = True
+                if ok and l.fields().indexOf(attr) >= 0 and l.fields().indexOf("地號") >= 0:
+                    add_unregistered_class(l, attr)
                 # 周邊宗地也標地號（2026-08-06 使用者定案，取代先前「只標基地」的做法）。
                 # 基地宗地本身仍交給 l_red 標（避免與此處重複疊字），用既有
                 # NEIGH_LABEL_EXPR 表達式排除「是否基地=Y」者。
-                l.setLabeling(label_settings(NEIGH_LABEL_EXPR, is_expression=True))
+                l.setLabeling(neighbour_labeling())
                 l.setLabelsEnabled(True)
             # 周邊地籍一律去除 QML 自帶外框（各分類粗細不一），改疊下面統一的
             # 細灰界線層 l_gray，畫面才乾淨一致（2026-08-06 起 maxmap 也畫邊線，
@@ -2142,8 +2192,11 @@ def _run_maps(start_qgis) -> None:
 
             zoning_layers = [l_red, *gray_opt, l_nz]
             zoning_legend = [l_nz, l_red]
-            zoning_note = common_note + "\n（使分空值＝都市土地，詳都市計畫分區）"
+            # 「空值」說明只在基地真有使分空白列時才加（2026-11-30 修：原本無條件附加，非都市案的
+            # 05 清單也寫「使分空值＝都市土地」誤導讀者）；空白可能是都市土地或未登錄地，不可斷言。
+            zoning_note = common_note
             if is_urban:
+                zoning_note += "\n（使分空白者為都市土地或未登錄土地，都市土地詳都市計畫分區）"
                 # urban_legend_lyr 置於地圖最底層：被 urban_lyr_zoning 全覆蓋而不可見，
                 # 但納入地圖圖層清單，setLegendFilterByMapEnabled 才不會把它濾掉。
                 zoning_layers = [l_red, *gray_opt, l_nz, urban_lyr_zoning]
@@ -2154,8 +2207,9 @@ def _run_maps(start_qgis) -> None:
 
             landtype_layers = [l_red, *gray_opt, l_nt]
             landtype_legend = [l_nt, l_red]
-            landtype_note = common_note + "\n（使類空值＝都市土地，詳都市計畫分區）"
+            landtype_note = common_note
             if is_urban:
+                landtype_note += "\n（使類空白者為都市土地或未登錄土地，都市土地詳都市計畫分區）"
                 landtype_layers = [l_red, *gray_opt, l_nt, urban_lyr_zoning]
                 if urban_legend_lyr is not None:
                     landtype_layers.append(urban_legend_lyr)
