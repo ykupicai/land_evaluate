@@ -96,6 +96,55 @@ _out = None
 
 _missing_pics: list = []      # 缺圖登記簿：(頁碼, 檔名)；save() 會據此硬停
 
+# ── 章節字（壹/貳/參…）自動編號與檢查（2026-11-30 使用者定案）──────────
+# 起因：章節字原本由各案 build_deck 逐頁手寫 chapter=，漏寫一頁就靜默沒有章節字，
+# 刪頁／調頁後還要人工重編（skill 規則38）。改由 header() 依「頁首主標」自動給號：
+# 新的主標進位到下一個數字，同一主標的續頁沿用同一個數字；save() 再逐頁驗證。
+NUMERALS = ["壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖", "拾",
+            "拾壹", "拾貳", "拾參", "拾肆", "拾伍", "拾陸", "拾柒", "拾捌", "拾玖", "貳拾"]
+_chapter_log: list = []       # (頁碼, 主標, 章節字或 None)；chapter=False 的頁不登記
+
+
+def _auto_chapter(main, chapter):
+    """決定本頁章節字。chapter=None → 自動；字串 → 照用；False → 本頁刻意不放（不登記、不檢查）。"""
+    if chapter is False:
+        return None
+    if chapter:
+        return chapter
+    if _chapter_log and _chapter_log[-1][1] == main and _chapter_log[-1][2]:
+        return _chapter_log[-1][2]                      # 同一主標續頁沿用
+    last = next((c for _, _, c in reversed(_chapter_log) if c in NUMERALS), None)
+    i = NUMERALS.index(last) + 1 if last else 0
+    return NUMERALS[i] if i < len(NUMERALS) else None
+
+
+def _check_chapters():
+    """回傳章節字問題清單：缺字、未從壹起、跳號、倒退、同一主標前後不同字、不同主標共用一字。"""
+    bad = []
+    prev = None                                          # (頁, 主標, 字, 序)
+    seen = {}                                            # 字 → 主標
+    for page, main, ch in _chapter_log:
+        if not ch:
+            bad.append(f"第{page}頁「{main}」沒有章節字"); continue
+        if ch not in NUMERALS:
+            bad.append(f"第{page}頁「{main}」章節字「{ch}」不是壹～貳拾"); continue
+        idx = NUMERALS.index(ch)
+        if prev is None:
+            if idx != 0:
+                bad.append(f"第{page}頁「{main}」是第一章卻標「{ch}」（應為壹）")
+        else:
+            p_page, p_main, p_ch, p_idx = prev
+            if main == p_main and ch != p_ch:
+                bad.append(f"第{page}頁「{main}」與前頁同一主標，章節字卻由「{p_ch}」變「{ch}」")
+            elif main != p_main and idx != p_idx + 1:
+                bad.append(f"第{page}頁「{main}」章節字「{ch}」接在第{p_page}頁「{p_ch}」之後，"
+                           + ("跳號" if idx > p_idx + 1 else "沒有進位或倒退"))
+        if ch in seen and seen[ch] != main:
+            bad.append(f"章節字「{ch}」同時用在「{seen[ch]}」與「{main}」")
+        seen.setdefault(ch, main)
+        prev = (page, main, ch, idx)
+    return bad
+
 
 def _dump_pptx(path: str) -> str:
     """簡報內容指紋：逐頁逐 shape 的幾何與文字（防蓋改鎖用）。"""
@@ -133,6 +182,7 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
     安南案 2026-07-29 就是重建前沒比對，把使用者整輪手改蓋掉。"""
     global _prs, _blank, _grid, _here, _img, _out
     _missing_pics.clear()      # 每份簡報獨立計算缺圖
+    _chapter_log.clear()       # 章節字也每份簡報重新編號
     out_path = os.path.join(case_dir, out_name)
     fp_path = out_path + ".dump.txt"
     if not force and os.path.exists(out_path) and os.path.exists(fp_path):
@@ -216,8 +266,15 @@ def header(slide, main, sub, page, chapter=None):
     """頁首（YAML header_bar 定案）：[章節數字]＋灰綠色條＋思源宋體 Heavy 主標(44pt)
     ＋磚紅 Medium 副標(28pt)＋黑分隔線(0.75pt)＋右上頁碼。
 
-    chapter：僅「一級主題轉換」的章首頁才給（壹/貳/參…）；同章子頁不重複顯示章節字，
-    只換副標（YAML writing_conventions 末條）。留白時只畫色條＋主標，維持識別。"""
+    chapter：章節字（壹/貳/參…）。★預設 None＝**自動編號**（2026-11-30 起）：依主標
+    給號，新主標進位、同一主標的續頁沿用同一個字（2026-08-20 使用者定案「每頁都顯示」）。
+    給字串＝手動指定（舊 build_deck 逐頁明寫者照舊有效）；給 False＝本頁刻意不放章節字。
+    save() 會檢查缺字、跳號、同字不同章，有問題不存檔。"""
+    if chapter is not False:                  # False＝刻意不放，不登記也不檢查
+        chapter = _auto_chapter(main, chapter)
+        _chapter_log.append((page, main, chapter))
+    else:
+        chapter = None
     if chapter:
         cb = tb(slide, Inches(0.0), Inches(0.056), Inches(1.014), Inches(0.841),
                 chapter, 44, True, BLACK, PP_ALIGN.CENTER)
@@ -414,6 +471,12 @@ def save():
         for pg, t in bad[:10]:
             print(f"  ⚠ 第{pg}頁疑似 markdown 標記殘留：{t!r}")
         raise SystemExit("交付字串含 markdown 標記（規則28），請改用粗體屬性或移除標記")
+    bad = _check_chapters()
+    if bad:
+        for b in bad[:10]:
+            print(f"  ✖ {b}")
+        raise SystemExit("章節字（壹/貳/參…）有缺漏或順序錯誤，未存檔。build_deck 不寫 chapter= "
+                         "即由引擎依主標自動編號；手寫的請改正或刪掉讓引擎自動給")
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
     print("saved", _out)
