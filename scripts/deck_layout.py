@@ -363,45 +363,106 @@ def _ns(s) -> str:
     return _re.sub(r"\s", "", str(s or ""))
 
 
-def conclusions_missing_in_deck(case_dir: str, tables: dict) -> list[str]:
-    """定稿比對（2026-12-01 根因重新設計，見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）：
+def conclusions_missing_in_deck(case_dir: str, tables: dict, units: dict | None = None) -> list[str]:
+    """定稿比對（根因重新設計＋2026-12-01 第六輪交接 R6-4／R6-5／R6-6，使用者裁示「各分析單元依自己的範圍與證據」）：
 
-    只讀 sum_page 命名的總表（tables＝{表名: [(項目欄值, [該列合併範圍內其餘各格文字])]}，由 _summary_tables 產生），
-    不看附件或其他表格。每筆完成覆核（已確認、不適用）的項目：
-      ‧ 覆核紀錄須填「總表項目」，須**完全等於**總表項目欄（去空白後相等，不用包含）；
-      ‧ 鍵為「名稱@案場」時讀 SUMMARY_TABLE:<案場>，否則讀唯一的 SUMMARY_TABLE；
-      ‧ 項目須恰好對到一列，採用結論須出現在該列（含合併範圍）其餘欄位中。
+    tables＝_summary_tables() 的結果，**只含 sum_page 命名的總表**，附件或其他表格不看。
+      ‧ 定稿一定要有總表（不論有無待覆核項，R6-6）。
+      ‧ units＝已確認的分析單元（scope_decision）：合併→恰一張總表；分別→每個單元要有自己的總表
+        （`SUMMARY_TABLE:<單元>`）或多案場總表中有「<單元> 基地情形」欄。
+      ‧ 每筆完成覆核（已確認、不適用）的項目：「總表項目」須**完全等於**項目欄且恰好一列；
+        採用結論**只在基地情形／結論欄**比對（相關法規、法規要求欄不算，R6-5）。
+      ‧ 鍵為「名稱@案場」→ 只讀該案場的總表或該案場的基地情形欄，**找不到就擋，不退回其他表**（R6-4）。
+      ‧ 不帶案場的項目（含環敏對帳項）：只有一張總表且只有一個基地情形欄時讀它；否則覆核紀錄須填
+        「適用分析單元」（清單），逐一在各單元比對，不可自動借用其他單元的結論。
     ⚠ 該列其他文字是否與結論矛盾，仍須人工看。"""
-    rec = _load_review(case_dir)
+    if not tables:
+        return [f"簡報沒有總表（{SUMMARY_NAME}，由 sum_page 產生），定稿不可沒有總表"]
     bad = []
+    if units:
+        if list(units) == ["合併"]:
+            if len(tables) != 1:
+                bad.append(f"評估範圍為合併，總表應恰為 1 張，實有 {len(tables)} 張：{sorted(tables)}")
+        else:
+            for u in units:
+                if _target(tables, u) is None:
+                    bad.append(f"分析單元「{u}」沒有自己的總表（{SUMMARY_NAME}:{u}）或「{u} 基地情形」欄")
+    rec = _load_review(case_dir)
     items = [n for n in review_items(case_dir)
              if isinstance(rec.get(n), dict) and str(rec[n].get("狀態")) in ("已確認", "不適用")]
-    if items and not tables:
-        return [f"簡報沒有總表（{SUMMARY_NAME}，由 sum_page 產生），無法比對採用結論"]
     for n in items:
         v = rec[n]
-        site = n.split("@", 1)[1] if "@" in n else ""
-        name = f"{SUMMARY_NAME}:{site}" if site and f"{SUMMARY_NAME}:{site}" in tables else (
-            SUMMARY_NAME if SUMMARY_NAME in tables else (next(iter(tables)) if len(tables) == 1 else None))
-        if name is None:
-            bad.append(f"{n}：有多張總表，找不到案場「{site}」對應的那一張")
-            continue
         item, c = _ns(v.get("總表項目")), _ns(v.get("採用結論"))
         if not item:
             bad.append(f"{n}：覆核紀錄未填「總表項目」（總表中對應那一列的項目名稱）")
             continue
-        hit = [cells for key, cells in tables[name] if _ns(key) == item]
-        if len(hit) != 1:
-            bad.append(f"{n}：總表「{name}」項目欄等於「{item}」的列有 {len(hit)} 列（須恰好 1 列）")
-        elif not any(c in _ns(t) for t in hit[0]):
-            bad.append(f"{n}：總表「{item}」那一列沒有採用結論「{c[:30]}」")
+        if "@" in n:
+            scopes = [n.split("@", 1)[1]]
+        elif v.get("適用分析單元"):
+            au = v["適用分析單元"]
+            scopes = [str(x) for x in (au if isinstance(au, list) else [au])]
+        else:
+            scopes = [None]
+        for sc in scopes:
+            tgt = _target(tables, sc)
+            if tgt is None:
+                bad.append(f"{n}：找不到「{sc}」的總表或基地情形欄（不退回其他案場的總表）" if sc else
+                           f"{n}：有多張總表或多個基地情形欄，整案項目須在覆核紀錄填「適用分析單元」")
+                continue
+            tname, cols = tgt
+            hit = [cells for key, cells in tables[tname]["rows"] if _ns(key) == item]
+            if len(hit) != 1:
+                bad.append(f"{n}：總表「{tname}」項目欄等於「{item}」的列有 {len(hit)} 列（須恰好 1 列）")
+            elif not any(c in _ns(hit[0].get(ci, "")) for ci in cols):
+                where = "、".join(tables[tname]["cols"][ci] for ci in cols)
+                bad.append(f"{n}：總表「{item}」那一列的「{where}」沒有採用結論「{c[:30]}」")
     return bad
+
+
+def scope_version_of_checks(case_dir: str):
+    """禁止事由檢核.json 各項記錄的「評估範圍版本」→ 唯一值；沒有檢核檔或舊檔未記錄回 None，
+    記錄不一致回 "混用"（check_zones 2026-12-01 起寫入，未確認時寫空字串）。"""
+    import json as _json
+    p = os.path.join(case_dir, CZ_FILE)
+    if not os.path.exists(p):
+        return None
+    vs = {str(r.get("評估範圍版本")) for r in _json.loads(io.open(p, encoding="utf-8").read())
+          if isinstance(r, dict) and "評估範圍版本" in r}
+    if not vs:
+        return None
+    return vs.pop() if len(vs) == 1 else "混用"
+
+
+def _conclusion_cols(header: dict) -> dict:
+    """表頭 → {欄號: 表頭}，只含基地情形／結論欄（相關法規、法規要求、判定不算）。"""
+    return {ci: h for ci, h in header.items() if ("基地情形" in h or "結論" in h)}
+
+
+def _target(tables: dict, scope):
+    """分析單元 → (表名, [可放採用結論的欄號])；找不到回 None，**不退回其他案場**。
+    scope=None：只有一張總表且只有一個基地情形欄時才回它。"""
+    if scope is None:
+        if len(tables) != 1:
+            return None
+        name, t = next(iter(tables.items()))
+        cc = _conclusion_cols(t["cols"])
+        return (name, list(cc)) if len(cc) == 1 else None
+    exact = f"{SUMMARY_NAME}:{scope}"
+    if exact in tables:
+        cc = _conclusion_cols(tables[exact]["cols"])
+        return (exact, list(cc)) if cc else None
+    for name, t in tables.items():
+        cols = [ci for ci, h in _conclusion_cols(t["cols"]).items() if _ns(h).startswith(_ns(scope))]
+        if cols:
+            return name, cols
+    return None
 
 
 def _write_review_template(case_dir: str, names: list[str]):
     lines = ["# 覆核紀錄範本：複製到 覆核紀錄.yaml 後逐項填寫。狀態只能填 已確認／不適用；",
              "# 確認人、日期、證據（函文字號、查詢結果、現勘照片等）、採用結論必填；",
-             "# 總表項目＝總表中對應那一列的項目名稱；定稿會比對總表同一列須同時含總表項目與採用結論原文；",
+             "# 總表項目＝總表中對應那一列的項目名稱（完全相同）；定稿只在該列的「基地情形／結論」欄比對採用結論；",
+             "# 不帶 @案場 的項目若簡報有多個分析單元，須填 適用分析單元（清單），各單元都要寫入採用結論；",
              "# 檢核檔雜湊已預填，檢核重跑後須重新確認。"]
     items = review_items(case_dir)
     for n in names:
@@ -410,13 +471,13 @@ def _write_review_template(case_dir: str, names: list[str]):
             continue
         sha = _short_sha(os.path.join(case_dir, items.get(n, CZ_FILE)))
         lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  總表項目: ",
-                  "  採用結論: ", f"  檢核檔雜湊: {sha}"]
+                  "  採用結論: "] + ([] if "@" in n else ["  適用分析單元: []"]) + [f"  檢核檔雜湊: {sha}"]
     io.open(os.path.join(case_dir, "覆核紀錄_待填.yaml"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
 def _summary_tables(prs=None) -> dict:
-    """只取 sum_page 命名的總表：{表名: [(項目欄值, [該列及其合併範圍內第 2 欄起各格文字])]}。
-    表名重複時回報錯誤（以 SystemExit 擋下），表頭列略過。"""
+    """只取 sum_page 命名的總表：{表名: {"cols": {欄號: 表頭}, "rows": [(項目欄值, {欄號: 該列合併範圍內文字})]}}。
+    表名重複時以 SystemExit 擋下；表頭列不列入 rows。"""
     prs = prs or _prs
     out = {}
     for s in prs.slides:
@@ -426,16 +487,17 @@ def _summary_tables(prs=None) -> dict:
             if sh.name in out:
                 raise SystemExit(f"簡報有兩張同名總表 {sh.name}；多案場請以 sum_page(site=…) 區分")
             t, rows = sh.table, []
-            nrow = len(t.rows)
+            nrow, ncol = len(t.rows), len(t.columns)
+            header = {ci: t.cell(0, ci).text.strip() for ci in range(ncol)}
             for ri in range(1, nrow):
                 c0 = t.cell(ri, 0)
                 if c0.is_spanned:
                     continue
                 span = c0.span_height if c0.is_merge_origin else 1
-                texts = [t.cell(r, ci).text for r in range(ri, min(ri + span, nrow))
-                         for ci in range(1, len(t.columns))]
-                rows.append((c0.text, texts))
-            out[sh.name] = rows
+                cells = {ci: "\n".join(t.cell(r, ci).text for r in range(ri, min(ri + span, nrow)))
+                         for ci in range(1, ncol)}
+                rows.append((c0.text, cells))
+            out[sh.name] = {"cols": header, "rows": rows}
     return out
 
 def _auto_chapter(main, chapter):
@@ -863,6 +925,7 @@ def _lint_markdown():
 
 
 def save():
+    global _target_state
     if _missing_pics:
         for pg, nm in _missing_pics[:10]:
             print(f"  ✖ 第{pg}頁缺圖：{nm}")
@@ -906,13 +969,26 @@ def save():
                              "（狀態、確認人、日期、證據、採用結論、檢核檔雜湊），未存檔。"
                              "範本已寫入 覆核紀錄_待填.yaml")
         print(f"  （初評稿：{len(pend)} 項待覆核，定稿前須補 {REVIEW_FILE}；範本見 覆核紀錄_待填.yaml）")
+    # 評估範圍（2026-12-01 使用者裁示：分析前先確認合併／分別／先排除）：初評稿提醒，定稿必須已確認，
+    # 且禁止事由檢核須是在同一範圍版本下跑的（範圍變了要重新分析受影響部分）
+    import scope_decision as _sd
+    units, ver, serr = _sd.confirmed_units(_here)
+    if not serr:
+        cz_ver = scope_version_of_checks(_here)
+        if cz_ver is not None and cz_ver != ver:
+            serr = (f"禁止事由檢核是在範圍版本「{cz_ver or '未確認'}」下產出，與目前確認的範圍版本「{ver}」不同，"
+                    "受影響的分析須依新範圍重跑")
+    if serr:
+        print(f"  {'✖' if _final else '⚠'} 評估範圍：{serr}")
+        if _final:
+            raise SystemExit("定稿模式：評估範圍未確認或與分析結果不一致，未存檔（scripts/scope_decision.py）")
     if _final:
-        bad = conclusions_missing_in_deck(_here, _summary_tables())
+        bad = conclusions_missing_in_deck(_here, _summary_tables(), units)
         if bad:
             for b in bad[:15]:
                 print(f"  ✖ {b}")
-            raise SystemExit("定稿模式：覆核紀錄的採用結論沒有寫在總表對應那一列，未存檔。"
-                             "請在 覆核紀錄.yaml 填「總表項目」，並讓總表該列寫法與採用結論一致")
+            raise SystemExit("定稿模式：總表與分析單元或覆核紀錄不一致，未存檔。請確認每個分析單元有自己的總表，"
+                             "覆核紀錄的「總表項目」與該單元總表項目欄完全相同、採用結論寫在基地情形欄")
     now_state = _sha256(_out) if os.path.exists(_out) else None
     if now_state != _target_state and not _force:
         what = ("init 後出現同名檔" if _target_state is None else
@@ -921,5 +997,7 @@ def save():
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
     _write_sha(_out)
+    # 存檔成功後把基準更新為自己剛寫的版本，同一次產生中再 save 不會誤擋自己（Codex 第六輪 R6-8）
+    _target_state = _sha256(_out)
     print("saved", _out)
     print("slides", len(_prs.slides._sldIdLst))

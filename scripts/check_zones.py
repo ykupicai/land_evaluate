@@ -793,6 +793,14 @@ def main():
     for gap in RULEBASE_KNOWN_GAPS:
         log.append(f"    ・{gap}")
 
+    # 評估範圍（2026-12-01 使用者裁示）：範圍未確認時本結果只是「初步辨識」，不可當正式分析；
+    # 每項記錄範圍版本，定稿時 deck_layout 比對，範圍變了要依新範圍重跑
+    import scope_decision as _sd
+    units, ver, serr = _sd.confirmed_units(out_dir)
+    for r in results:
+        r["評估範圍版本"] = ver
+    log.insert(0, (f"評估範圍：已確認（{'、'.join(units)}；範圍版本 {ver}）" if units else
+                   f"⚠ 評估範圍未確認——本結果僅供釐清範圍的初步辨識，不可作為正式分析結論（{serr}）"))
     txt = "\n".join(log)
     print(txt)
     os.makedirs(out_dir, exist_ok=True)

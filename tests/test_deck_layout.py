@@ -270,6 +270,9 @@ def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
         f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n'
         f'  總表項目: 營區距離\n  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
 
+    (tmp_path / '評估範圍.yaml').write_text(
+        '方式: 合併\n確認人: 王\n日期: 2026-12-01\n候選基地:\n  S001: [A段1]\n', encoding='utf-8')
+
     def add_tbl(rows, name):
         s = deck.new()
         gf = s.shapes.add_table(len(rows) + 1, 2, 0, 0, Inches(6), Inches(2))
@@ -445,3 +448,16 @@ def test_summary_review_keys_split_by_site(tmp_path):
         [{'名稱': 'x', '案場': 'S1', '判定': '須函詢'}, {'名稱': 'x', '案場': 'S2', '判定': '須函詢'}],
         ensure_ascii=False), encoding='utf-8')
     assert list(deck.review_items(str(tmp_path))) == ['x@S1', 'x@S2']
+
+
+def test_save_twice_in_same_session_and_external_change(tmp_path):
+    """R6-8：同一次產生中編修後再 save 不可誤擋自己；兩次 save 之間被外部改動仍要擋。"""
+    deck.init(str(tmp_path), 't.pptx')
+    s = deck.new()
+    deck.tb(s, 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    deck.tb(s, 0, Inches(2), Inches(5), Inches(1), '補一段')
+    deck.save()                                                   # 第二次存：自己的產出，放行
+    (tmp_path / 't.pptx').write_bytes(b'external')                # 外部改動
+    with pytest.raises(SystemExit, match='init 後被修改'):
+        deck.save()
