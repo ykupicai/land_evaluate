@@ -13,7 +13,7 @@
 | 腳本 | 用途 |
 |---|---|
 | `doctor.py` | 唯讀環境健檢；`--qgis` 驗 GIS 匯入（含 `gdal_array` 與 user-site 污染）、`--nas` 檢查網路圖資。安裝步驟見 [環境建置與驗證](../docs/環境建置與驗證.md) |
-| `archive_to_nas.py` | **結案歸檔上 NAS**（2026-11-30 固化）：`plan` 唯讀建議案號（類別×縣市×年分編）＋疑似同標的舊案＋分流統計；`run --target` 只複製不覆寫、MD5 逐檔驗證、qgz 引用檔維持相對配置、shp 檔組衝突整組加尾碼、備份簡報入 05、產線工作檔不入案、寫整理紀錄；`--sub` 放第二方案。不刪本機。⚠ 同標的比對只看資料夾名含段名，會漏判 |
+| `archive_to_nas.py` | **結案歸檔上 NAS**（2026-11-30 固化）：`plan` 唯讀建議案號（類別×縣市×年分編）＋疑似同標的舊案＋分流統計；`run --target` 只複製不覆寫、MD5 逐檔驗證、qgz 引用檔維持相對配置、shp 檔組衝突整組加尾碼、備份簡報入 05、產線工作檔不入案、寫整理紀錄；`--sub` 放第二方案；簡報定稿與 `.dump.txt` 指紋不符時寫 `build_deck_不可重產.txt`（2026-12-01）。不刪本機。⚠ 同標的比對只看資料夾名含段名，會漏判 |
 | `cadastral_road.py` | **地籍臨路比對**（2026-11-30）：LUIMAP 臨路狀態 vs 鄰地是否交通用地（共同邊界 ≥1.5 m），寫 `臨路評估/地籍臨路比對.csv`、不一致印「⚠ 臨路比對不一致」。`run_case` 出圖後自動跑；不改 road_access 判定。需 ⓪a 的 `cadastre/鄰地.shp` |
 | `link_nas_data.ps1` | 一鍵在專案根目錄建立圖資資料夾 → NAS 的符號連結（免複製數十 GB）；對照表同 `docs/新同事上手指南.md` §3，本機已有實體資料夾者略過，`-DryRun` 試跑、`-Force` 重建指錯的連結。需系統管理員或開發人員模式 |
 | `qgis_python.ps1` | **呼叫 QGIS 內建 Python 的唯一入口**（取代直接執行 `python-qgis-ltr.bat`）：設 `PYTHONNOUSERSITE=1` 隔離使用者 site-packages，避免別的專案裝的 numpy 2.x 讓底圖靜默消失。QGIS 路徑讀 `config/paths(.local).yaml` |
@@ -61,9 +61,10 @@
 
 | 腳本 | 用途 |
 |---|---|
+| `scope_compare.py` | **評估範圍對照**（2026-12-01）：`名稱=檔案 …` 比對多份地號集合（基本圖 shp、申請書 csv、正式環敏 txt…），列出哪幾筆只在哪幾份出現；有差異 exit 1。開案／續跑時先跑，範圍未對齊不下定論 |
 | `build_sites_sitemap.py` | 相鄰宗地聚類 → **帶「段」欄的權威 sitemap**（多案場必做） |
 | `rebuild_sitemap_spatial.py` | 歷史案救援：以既有 sites.shp 幾何重建帶段欄 sitemap |
-| `road_access.py` | 臨路評估（LUIMAP 向量化＋臨路三態＋地形）。**須用 QGIS 內建 python**（`.\scripts\qgis_python.ps1 scriptsoad_access.py …`）。⚠ 2026-10-20 起**鐵路不計為道路**（緊鄰鐵路＝不臨路、註記「鐵路不計」；03「交通利用土地」父類不當道路）；國土利用圖磚缺漏時狀態為「須重跑(國土利用圖磚缺漏)」；只有與缺磚相交的案場才標（旗標亦同），GIF／0 bytes 空磚（外海無資料）不算缺磚；`nlsc_wmts.build_basemap` 的空磚（GIF 或 0 bytes）歸 empty 不算失敗，真正失敗 >25% 才回 None（全為無資料也回 None）。⚠ 門檻與道路關鍵字非經使用者同意不得改 |
+| `road_access.py` | 臨路評估（LUIMAP 向量化＋臨路三態＋地形）。**須用 QGIS 內建 python**（`.\scripts\qgis_python.ps1 scriptsoad_access.py …`）。⚠ 2026-10-20 起**鐵路不計為道路**（緊鄰鐵路＝不臨路、註記「鐵路不計」；03「交通利用土地」父類不當道路）；國土利用圖磚缺漏時狀態為「須重跑(國土利用圖磚缺漏)」；只有與缺磚相交的案場才標（旗標亦同），GIF／0 bytes 空磚（外海無資料）不算缺磚；`nlsc_wmts.build_basemap` 的空磚（GIF 或 0 bytes）歸 empty 不算失敗，真正失敗 >25% 才回 None（全為無資料也回 None）。⚠ 門檻與道路關鍵字非經使用者同意不得改。2026-12-01 起異常旗標另加「部分邊界鄰接較寬道路(最大 X m)，須逐塊確認出入口與路寬」（中位數 <8 m 但最大值 ≥8 m）與「基地分 N 塊，路寬須逐塊覆核」，只加旗標、不改判定與數值 |
 
 ## 配置量化（綠帶／建蔽率）
 

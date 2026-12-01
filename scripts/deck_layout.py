@@ -112,6 +112,67 @@ _missing_pics: list = []      # 缺圖登記簿：(頁碼, 檔名)；save() 會�
 NUMERALS = ["壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖", "拾",
             "拾壹", "拾貳", "拾參", "拾肆", "拾伍", "拾陸", "拾柒", "拾捌", "拾玖", "貳拾"]
 _chapter_log: list = []       # (頁碼, 主標, 章節字或 None)；chapter=False 的頁不登記
+_page_log: list = []          # (實際第幾頁, header 寫的頁碼)；save() 檢查兩者一致
+
+# ── 頁碼／交互參照／法規簡稱檢查（2026-12-01，Codex 檢視 P1）──────────────
+# 起因：左鎮案改頁序後頁碼與「詳第N頁」交互參照沒跟著改；法規簡稱有「定義前就先用」與
+# 「定義了卻只出現一次」兩種錯。頁碼與交互參照錯＝擋下存檔；簡稱問題只提醒（判讀有誤判空間）。
+_XREF_RE = _re.compile(r"第\s*(\d+)\s*(?:[、,，及與至～~-]\s*(\d+)\s*)*頁")
+_ABBR_RE = _re.compile(r"（(?:以下)?簡稱「?([^）」」]{1,20})」?）")
+
+
+def _slide_texts():
+    """依頁序、圖形序列出 (頁, 文字)；表格逐格。"""
+    out = []
+    for i, slide in enumerate(_prs.slides, 1):
+        for sh in slide.shapes:
+            if sh.has_text_frame and sh.text_frame.text.strip():
+                out.append((i, sh.text_frame.text))
+            if getattr(sh, "has_table", False) and sh.has_table:
+                for row in sh.table.rows:
+                    for c in row.cells:
+                        if c.text.strip():
+                            out.append((i, c.text))
+    return out
+
+
+def _check_pages():
+    """頁首頁碼須等於實際頁序；「第N頁」交互參照須落在 1..總頁數。回傳問題清單。"""
+    bad = [f"第{real}頁的頁首頁碼寫成 {pg}" for real, pg in _page_log
+           if str(pg).strip() and str(pg).strip() != str(real)]
+    n = len(_prs.slides._sldIdLst)
+    for i, t in _slide_texts():
+        for m in _re.finditer(r"第\s*([\d、,，及與至～~\-\s]+?)\s*頁", t):
+            for num in _re.findall(r"\d+", m.group(1)):
+                if not 1 <= int(num) <= n:
+                    bad.append(f"第{i}頁交互參照「{m.group(0)}」超出範圍（全份 {n} 頁）")
+    return bad
+
+
+def _check_abbreviations():
+    """法規簡稱：定義前已使用、定義後未再使用。回傳提醒清單（不擋存檔）。"""
+    texts = _slide_texts()
+    flat = []                                           # (頁, 文字, 全域起點)
+    pos = 0
+    for i, t in texts:
+        flat.append((i, t, pos)); pos += len(t) + 1
+    joined = "\n".join(t for _, t, _ in flat)
+    warn, seen = [], set()
+    for m in _ABBR_RE.finditer(joined):
+        ab = m.group(1).strip()
+        if not ab or ab in seen:
+            continue
+        seen.add(ab)
+        page = next(i for i, t, p in reversed(flat) if p <= m.start())
+        # 定義所在文字塊之前的文字塊若已出現簡稱 → 定義前先用
+        block_start = next(p for i, t, p in reversed(flat) if p <= m.start())
+        if ab in joined[:block_start]:
+            first = joined.find(ab)
+            pg0 = next(i for i, t, p in reversed(flat) if p <= first)
+            warn.append(f"簡稱「{ab}」在第{page}頁才定義，但第{pg0}頁已先使用")
+        if ab not in joined[m.end():]:
+            warn.append(f"簡稱「{ab}」（第{page}頁定義）之後未再使用，只出現一次的法規寫全名即可")
+    return warn
 
 
 def _auto_chapter(main, chapter):
@@ -192,6 +253,7 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
     global _prs, _blank, _grid, _here, _img, _out
     _missing_pics.clear()      # 每份簡報獨立計算缺圖
     _chapter_log.clear()       # 章節字也每份簡報重新編號
+    _page_log.clear()          # 頁碼檢查也每份簡報重新登記
     out_path = os.path.join(case_dir, out_name)
     fp_path = out_path + ".dump.txt"
     if not force and os.path.exists(out_path) and os.path.exists(fp_path):
@@ -279,6 +341,7 @@ def header(slide, main, sub, page, chapter=None):
     給號，新主標進位、同一主標的續頁沿用同一個字（2026-08-20 使用者定案「每頁都顯示」）。
     給字串＝手動指定（舊 build_deck 逐頁明寫者照舊有效）；給 False＝本頁刻意不放章節字。
     save() 會檢查缺字、跳號、同字不同章，有問題不存檔。"""
+    _page_log.append((len(_prs.slides._sldIdLst), page))   # (實際第幾頁, 頁首寫的頁碼)
     if chapter is not False:                  # False＝刻意不放，不登記也不檢查
         chapter = _auto_chapter(main, chapter)
         _chapter_log.append((page, main, chapter))
@@ -524,6 +587,13 @@ def save():
         raise SystemExit("總表仍是舊格式（「翻轉條件」欄／「執行疑義」列已於 2026-08-07 廢除），未存檔。"
                          "改用五欄 SUM_HDR_1SITE、結論用 sum_page(conclusion=…)；"
                          "範本見 skill parcel-briefing-deck/references/build_deck_範本.py")
+    bad = _check_pages()
+    if bad:
+        for b in bad[:10]:
+            print(f"  ✖ {b}")
+        raise SystemExit("頁碼或「第N頁」交互參照有誤，未存檔。調整頁序後請同步改 header 頁碼與內文引用")
+    for w in _check_abbreviations()[:10]:
+        print(f"  ⚠ {w}")
     bad = _check_chapters()
     if bad:
         for b in bad[:10]:

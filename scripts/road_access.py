@@ -417,6 +417,30 @@ def _rail_note(site_geom, feats, road_dist, cfg):
     return ""
 
 
+WIDE_ROAD_M = 8.0   # 「較寬道路」門檻（土資場、開發許可聯絡道路常見的 8 公尺）
+
+
+def _width_flags(w_mid, w_min, w_max, w_n, w_tot, n_parts=1):
+    """路寬人工覆核旗標（純函式，可單測；不改臨路三態判定與路寬數值）。
+
+    ①離散：最大 > 中位數×1.5 或最小 < 中位數×0.5（新化、安南兩案高估）。
+    ②採計點偏少：採計點 < 25%。
+    ③★中位數未達 8 m 但最大值達 8 m（2026-12-01 左鎮案：細碎基地取樣多落在塊間窄路，
+      中位數 3.16 m 掩蓋了緊鄰的台20線）→ 提醒逐塊確認出入口、連接關係與路寬。
+    ④★基地分多塊：中位數混合各塊的取樣，須逐塊覆核。"""
+    flags = []
+    if w_mid and w_min is not None and w_max is not None:
+        if w_max > w_mid * 1.5 or w_min < w_mid * 0.5:
+            flags.append("路寬量測離散(須人工覆核)")
+        elif w_n and w_tot and w_n < w_tot * 0.25:
+            flags.append("路寬採計點偏少(須人工覆核)")
+        if w_mid < WIDE_ROAD_M <= w_max:
+            flags.append(f"部分邊界鄰接較寬道路(最大{w_max:.1f}m)，須逐塊確認出入口與路寬")
+    if n_parts > 1:
+        flags.append(f"基地分{n_parts}塊，路寬須逐塊覆核")
+    return flags
+
+
 def _analyze_site(site, feats, cfg, tile_gap=None):
     """tile_gap:None 或 {"n": 缺磚數, "polys": [缺磚多邊形(目標座標系)]}。"""
     g = site["geometry"]
@@ -459,11 +483,8 @@ def _analyze_site(site, feats, cfg, tile_gap=None):
     #       截線會沿道路軸向拉長 → 極端偏大。
     #   典型特徵就是**離散**:同一基地出現極小值與極大值並存。以下兩條任一成立即示警,
     #   提醒交付前改以都市計畫圖/地籍圖之道路用地劃設寬度＋實景判讀覆核。
-    if w_mid and w_min is not None and w_max is not None:
-        if w_max > w_mid * 1.5 or w_min < w_mid * 0.5:
-            flags.append("路寬量測離散(須人工覆核)")
-        elif w_n and w_tot and w_n < w_tot * 0.25:
-            flags.append("路寬採計點偏少(須人工覆核)")
+    n_parts = len(g.geoms) if hasattr(g, "geoms") else 1
+    flags.extend(_width_flags(w_mid, w_min, w_max, w_n, w_tot, n_parts))
     row = {
         "site_id": site["site_id"], "地號清單": site["landno_list"],
         "基地面積_m2": round(site_area, 2), "陸域面積_m2": round(land, 2),

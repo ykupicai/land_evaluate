@@ -185,6 +185,31 @@ def normalize_rule_ids(v) -> list[str]:
     return out
 
 
+RULE_LIB_CSV = os.path.join(REPO, "config", "規則庫快取", "法令檢核規則庫.csv")
+
+
+def load_rule_library(path: str = RULE_LIB_CSV) -> dict:
+    """規則庫快取 → {rule_id: {"法規","現行版本","條號","核對狀態"}}。讀不到回空 dict（不阻斷檢核）。"""
+    import csv
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            return {row["rule_id"]: {k: (row.get(k) or "").strip()
+                                     for k in ("法規", "現行版本", "條號", "核對狀態")}
+                    for row in csv.DictReader(fh) if row.get("rule_id")}
+    except OSError:
+        return {}
+
+
+def rule_verification(rule_ids, lib: dict) -> list[dict]:
+    """規則編號清單 → 各條的法規、現行版本、條號與核對狀態（純函式，可單測）。
+    規則庫查無的編號標「規則庫查無」，不靜默略過。"""
+    out = []
+    for rid in rule_ids or []:
+        info = lib.get(rid)
+        out.append({"規則編號": rid, **info} if info else {"規則編號": rid, "核對狀態": "規則庫查無"})
+    return out
+
+
 def contiguous_blocks(geom, tol: float = CONTIG_TOL_M) -> list[float]:
     """把（已 union 的）基地幾何拆成相連塊，回各塊面積（m²，由大到小）。
 
@@ -598,6 +623,20 @@ def main():
             if need not in a.checklist:
                 log.append(f"⚠ {cl}.yaml 建議搭配 {need} 一起跑，本次未帶入"
                            f"（若為刻意省略可忽略）")
+
+    # 法源版本與原文核對狀態（2026-12-01，Codex 檢視 P1）：由規則編號對回規則庫快取，
+    # 不用整份清單的「法源查核日期」代表每一條都核對過。
+    lib = load_rule_library()
+    unmapped = []
+    for r in results:
+        if "規則編號" not in r:
+            continue
+        r["法源核對"] = rule_verification(r.get("規則編號") or [], lib)
+        if not r["法源核對"]:
+            unmapped.append(r.get("名稱", "?"))
+    if unmapped:
+        log.append(f"⚠ 法源核對：{len(unmapped)} 項未對應規則庫，法源版本與原文核對狀態不明，"
+                   f"引用前須回官方原文確認：{unmapped}")
 
     # 總結
     bad = [r for r in results if r.get("判定") in ("╳",)]

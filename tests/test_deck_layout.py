@@ -74,14 +74,15 @@ def test_summary_legacy_format_blocks_save(tmp_path, rows):
 
 def test_summary_five_columns_merge_and_footer_conclusion(tmp_path):
     deck.init(str(tmp_path), 'new.pptx')
+    deck.new()                                     # 封面
     rows = [deck.SUM_HDR_1SITE,
             ['禁止設置地區', '自治條例§19①', '不得設置於活動斷層…', '涉山崩與地滑', '╳'],
             ['', '自治條例§19②', '不得設置於水庫集水區…', '', ''],
             ['聯絡道路', '自治條例§18①2', '連接已開闢寬8公尺以上…', '臨台20線', '○']]
-    deck.sum_page(8, '總表', rows, colw=deck.SUM_COLW_1SITE, merge=[(1, 2)],
+    deck.sum_page(2, '總表', rows, colw=deck.SUM_COLW_1SITE, merge=[(1, 2)],
                   conclusion=['全區位於水庫集水區，不具可行性。', '建議另覓基地。'])
     deck.save()
-    slide = Presentation(tmp_path / 'new.pptx').slides[0]
+    slide = Presentation(tmp_path / 'new.pptx').slides[1]
     tbl = next(sh for sh in slide.shapes if sh.has_table).table
     assert len(tbl.columns) == 5
     assert [c.text for c in tbl.rows[0].cells] == deck.SUM_HDR_1SITE
@@ -112,20 +113,22 @@ def _chapters_on_disk(path):
 
 def test_chapters_auto_numbered_and_continuation_pages_repeat(tmp_path):
     deck.init(str(tmp_path), 'auto.pptx')
+    deck.new()                                     # 封面
     for i, main in enumerate(['基地區位', '基地現況', '基地現況', '環境敏感地區'], 2):
         deck.header(deck.new(), main, '副標', i)
     deck.sum_page(6, '總表', [['a', 'b']], colw=[1, 1])
     deck.save()
-    assert _chapters_on_disk(tmp_path / 'auto.pptx') == ['壹', '貳', '貳', '參', '肆']
+    assert _chapters_on_disk(tmp_path / 'auto.pptx') == [None, '壹', '貳', '貳', '參', '肆']
 
 
 def test_explicit_chapters_still_work(tmp_path):
     deck.init(str(tmp_path), 'manual.pptx')
+    deck.new()                                     # 封面
     deck.header(deck.new(), '基地區位', '', 2, chapter='壹')
     deck.header(deck.new(), '基地現況', '', 3, chapter='貳')
     deck.header(deck.new(), '臨路條件', '', 4)          # 接在手寫之後自動續編
     deck.save()
-    assert _chapters_on_disk(tmp_path / 'manual.pptx') == ['壹', '貳', '參']
+    assert _chapters_on_disk(tmp_path / 'manual.pptx') == [None, '壹', '貳', '參']
 
 
 @pytest.mark.parametrize('pages, msg', [
@@ -136,6 +139,7 @@ def test_explicit_chapters_still_work(tmp_path):
 ])
 def test_bad_chapter_sequence_blocks_save(tmp_path, pages, msg):
     deck.init(str(tmp_path), 'bad.pptx')
+    deck.new()                                     # 封面
     for i, (main, ch) in enumerate(pages, 2):
         deck.header(deck.new(), main, '', i, chapter=ch)
     with pytest.raises(SystemExit, match='章節字'):
@@ -146,8 +150,42 @@ def test_bad_chapter_sequence_blocks_save(tmp_path, pages, msg):
 
 def test_chapter_false_opts_out_without_breaking_sequence(tmp_path):
     deck.init(str(tmp_path), 'optout.pptx')
+    deck.new()                                     # 封面
     deck.header(deck.new(), '基地區位', '', 2)
     deck.header(deck.new(), '附錄', '', 3, chapter=False)
     deck.header(deck.new(), '基地現況', '', 4)
     deck.save()
-    assert _chapters_on_disk(tmp_path / 'optout.pptx') == ['壹', None, '貳']
+    assert _chapters_on_disk(tmp_path / 'optout.pptx') == [None, '壹', None, '貳']
+
+# ── 頁碼／交互參照／簡稱檢查（2026-12-01）──────────────────────────
+def test_page_number_mismatch_blocks_save(tmp_path):
+    """錯法鎖：調整頁序後頁首頁碼沒跟著改（左鎮案實錯）。"""
+    deck.init(str(tmp_path), 'pg.pptx')
+    deck.new()
+    deck.header(deck.new(), '基礎資料', '', 2)
+    deck.header(deck.new(), '環境敏感地區', '', 6)
+    with pytest.raises(SystemExit, match='頁碼'):
+        deck.save()
+    assert not (tmp_path / 'pg.pptx').exists()
+
+
+def test_cross_reference_out_of_range_blocks_save(tmp_path):
+    deck.init(str(tmp_path), 'xref.pptx')
+    deck.new()
+    s = deck.new(); deck.header(s, '綜合說明', '', 2)
+    deck.tb(s, 0, Inches(2), Inches(5), Inches(1), '短期暫置路線另於第10、11頁評估。')
+    with pytest.raises(SystemExit, match='交互參照'):
+        deck.save()
+
+
+def test_abbreviation_warnings(tmp_path, capsys):
+    deck.init(str(tmp_path), 'abbr.pptx')
+    deck.new()
+    s = deck.new(); deck.header(s, '基礎資料', '', 2)
+    deck.tb(s, 0, Inches(2), Inches(5), Inches(1), '依自治條例§19辦理。')
+    deck.tb(s, 0, Inches(3), Inches(5), Inches(1),
+            '適用「臺南市某某自治條例」（簡稱自治條例）；另依「某某作業規範」（簡稱作業規範）。')
+    deck.save()                                  # 只提醒、不擋
+    out = capsys.readouterr().out
+    assert '簡稱「自治條例」在第2頁才定義，但第2頁已先使用' in out
+    assert '簡稱「作業規範」' in out and '未再使用' in out

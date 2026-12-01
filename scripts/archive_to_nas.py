@@ -65,6 +65,43 @@ RESULT = re.compile(r"(檢核|統計|綠帶|環敏|環境敏感|周邊使用地|
                     r"分塊面積|連通|對帳|解析|欄位對照|聚落|坡度|臨路比對)")
 
 
+def deck_drift(src: Path) -> list:
+    """簡報定稿是否已與內容檔脫鉤（2026-12-01，Codex 檢視 P1）。
+
+    deck_layout.save() 存檔時會寫 `<pptx>.dump.txt` 指紋；之後 pptx 被人工修改，
+    指紋即不符——此時 pptx 才是最終權威、build_deck.py 已落後，重跑會蓋掉人工定稿。
+    回傳 [(pptx 檔名, 原因)]；空清單＝可由 build_deck.py 重產。"""
+    deck = src / "build_deck.py"
+    if not deck.exists():
+        return []
+    sys.path.insert(0, str(REPO / "scripts"))
+    from deck_layout import _dump_pptx
+    out = []
+    for p in sorted(src.glob("*.pptx")):
+        if BACKUP.search(p.name) or p.name.startswith("~$"):
+            continue
+        fp = p.with_name(p.name + ".dump.txt")
+        if not fp.exists():
+            out.append((p.name, "無產出指紋（非由現行 build_deck.py 產出，或指紋遺失）"))
+            continue
+        try:
+            same = _dump_pptx(str(p)) == fp.read_text(encoding="utf-8")
+        except Exception as e:                       # 讀不了 pptx 一律當不可重產，寧嚴勿漏
+            out.append((p.name, f"指紋比對失敗：{e}")); continue
+        if not same:
+            out.append((p.name, "定稿已人工修改，與內容檔產出結果不同"))
+    return out
+
+
+def drift_note(drift: list) -> str:
+    lines = ["本案簡報定稿與 build_deck.py 已不同步，**不可用 build_deck.py 重產**，"
+             "否則會蓋掉人工修改。最終權威檔為 03_評估成果 內的簡報：", ""]
+    lines += [f"- {n}：{why}" for n, why in drift]
+    lines += ["", "若要沿用 build_deck.py，須先把定稿的人工修改逐頁回寫進內容檔，"
+              "並以新格式範本（skill parcel-briefing-deck/references/build_deck_範本.py）核對。"]
+    return "\n".join(lines) + "\n"
+
+
 def md5(p: Path) -> str:
     h = hashlib.md5()
     with open(p, "rb") as f:
@@ -334,6 +371,9 @@ def main(argv=None) -> int:
     for a_, x, y in acts:
         if a_ == "舊版移05" or x.suffix.lower() == ".pptx":
             print(f"  {a_}：{x.name} → {y.relative_to(case)}")
+    drift = deck_drift(src)
+    for n, why in drift:
+        print(f"  ⚠ 簡報不可重產：{n}——{why}（歸檔時會寫入 build_deck_不可重產.txt）")
     if a.cmd == "plan":
         hits = same_subject(src)
         if hits:
@@ -354,6 +394,10 @@ def main(argv=None) -> int:
             print("  ✖ MD5 不符", y); bad += 1; continue
         if a_ == "舊版移05":
             x.unlink()
+    if drift:
+        note = case / "00_案件索引" / "產線工作檔" / "build_deck_不可重產.txt"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(drift_note(drift), encoding="utf-8")
     log = case / "00_案件索引" / "整理紀錄.md"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as fh:
@@ -363,7 +407,9 @@ def main(argv=None) -> int:
                  f"{stat['已有相同']} 檔略過，產線工作檔 {stat['不入案(工作檔)']} 檔不入案。\n"
                  + (f"- qgz 與引用檔置於 `02_GIS工作\\{stat['_gis_sub']}\\`，維持相對配置，勿當重複檔刪除。\n"
                     if stat["_gis_sub"] else "- `02_GIS工作` 內 qgz 與其引用檔維持原相對配置，勿當重複檔刪除。\n")
-                 + (f"- 案內較舊之同名成果 {stat['外層舊版移05']} 檔移至 `05_評估歷程`。\n" if stat["外層舊版移05"] else ""))
+                 + (f"- 案內較舊之同名成果 {stat['外層舊版移05']} 檔移至 `05_評估歷程`。\n" if stat["外層舊版移05"] else "")
+                 + (f"- ⚠ 簡報定稿已人工修改（{'、'.join(n for n, _ in drift)}），build_deck.py 不可重產，"
+                    "說明見 `00_案件索引\\產線工作檔\\build_deck_不可重產.txt`。\n" if drift else ""))
     print(f"完成：MD5 不符 {bad}；本機資料夾未刪（確認後由使用者決定）")
     return 1 if bad else 0
 

@@ -101,3 +101,41 @@ def test_sub_plan_prefixes_non_gis_files(tmp_path):
     _mk(s, "圖檔_maxmap/001_權屬.png")
     acts, _ = A.build_plan(s, tmp_path / "nas_case", sub="臨時暫置6筆")
     assert [y.name for _, _, y in acts] == ["臨時暫置6筆_001_權屬.png"]
+
+
+# ── 簡報定稿與內容檔脫鉤偵測（2026-12-01）──────────────────────────
+def _make_deck(case_dir):
+    import deck_layout as D
+    D.init(str(case_dir), "評估簡報.pptx")
+    D.tb(D.new(), 0, 0, D.Inches(5), D.Inches(1), "封面")
+    D.save()
+    (case_dir / "build_deck.py").write_text("# 內容檔\n", encoding="utf-8")
+    return case_dir / "評估簡報.pptx"
+
+
+def test_deck_drift_clean_deck_is_reproducible(tmp_path):
+    _make_deck(tmp_path)
+    assert A.deck_drift(tmp_path) == []
+
+
+def test_deck_drift_detects_manual_edit(tmp_path):
+    """錯法鎖：左鎮案定稿是人工修改版，內容檔已落後，歸檔不可宣稱可重產。"""
+    from pptx import Presentation
+    p = _make_deck(tmp_path)
+    prs = Presentation(p); prs.slides[0].shapes[0].text = "人工修改"; prs.save(p)
+    drift = A.deck_drift(tmp_path)
+    assert drift and drift[0][0] == "評估簡報.pptx" and "人工修改" in drift[0][1]
+    assert "不可用 build_deck.py 重產" in A.drift_note(drift)
+
+
+def test_deck_drift_missing_fingerprint_and_backups_ignored(tmp_path):
+    p = _make_deck(tmp_path)
+    (tmp_path / (p.name + ".dump.txt")).unlink()
+    (tmp_path / "評估簡報_備份.pptx").write_bytes(p.read_bytes())
+    drift = A.deck_drift(tmp_path)
+    assert [n for n, _ in drift] == ["評估簡報.pptx"]          # 備份檔不列
+
+
+def test_deck_drift_no_deck_script(tmp_path):
+    (tmp_path / "x.pptx").write_bytes(b"")
+    assert A.deck_drift(tmp_path) == []
