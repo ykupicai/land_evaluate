@@ -485,27 +485,30 @@ def cleanup_intermediate(case_dir: Path) -> list:
 def start_law_version_check():
     """每次啟動時比對規則庫的法規版本日與全國法規資料庫最新修正日（2026-12-01 使用者定案）。
     官方網站一次要抓數十部法規、可能要幾分鐘，所以在**背景**跑、不擋產線；同一天內有快取不重抓。
-    先印上次的比對摘要，本次結果寫 outputs/_maintenance/law_version/法規版本比對.csv。失敗不影響產線。"""
+    先印上次的比對摘要；本次結果寫 outputs/_maintenance/law_version/最新報告.md、比對結果.csv。失敗不影響產線。
+    ★測試環境（pytest）不啟動：2026-12-01 實見跑一次測試就帶出 6 支同時連網的比對程序。"""
+    import os
     import subprocess
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     out = REPO / "outputs" / "_maintenance" / "law_version"
     try:
-        rpt = out / "法規版本比對.csv"
+        rpt = out / "比對結果.csv"
         if rpt.exists():
             import csv as _csv
             with open(rpt, encoding="utf-8-sig", newline="") as fh:
                 rows = list(_csv.DictReader(fh))
-            n = sum(r.get("判定") == "待重核" for r in rows)
+            n = sum(r.get("狀態") == "官方已更新" for r in rows)
             if n:
-                print(f"⚠ [法規版本] 上次比對有 {n} 條規則的法規已修正、待重核（{rpt}）")
+                print(f"⚠ [法規版本] 上次比對有 {n} 部法規官方已更新、相關規則待重核（{out / '最新報告.md'}）")
         out.mkdir(parents=True, exist_ok=True)
         log = open(out / "最近一次執行.log", "w", encoding="utf-8")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.Popen([sys.executable, "-X", "utf8", str(REPO / "scripts" / "law_version_check.py"), "--quiet"],
                          stdout=log, stderr=subprocess.STDOUT, cwd=str(REPO), creationflags=flags)
-        print("[法規版本] 已在背景比對規則庫與全國法規資料庫最新修正日（結果見 outputs/_maintenance/law_version/）")
+        print("[法規版本] 已在背景比對規則庫與全國法規資料庫最新修正日（結果見 outputs/_maintenance/law_version/最新報告.md）")
     except Exception as e:  # noqa: BLE001 — 不阻斷產線
         print(f"[法規版本] 背景比對未啟動：{e}")
-
 
 def main():
     args = sys.argv[1:]

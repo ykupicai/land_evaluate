@@ -520,3 +520,12 @@ def test_cleanup_intermediate_removes_only_cache_dirs(tmp_path):
     assert not (tmp_path / "底圖" / "_tilecache").exists()
     assert not (tmp_path / "臨路評估" / "_work").exists()
     assert rc.cleanup_intermediate(tmp_path) == []   # 重跑不報錯
+
+def test_law_version_check_not_spawned_under_pytest(monkeypatch):
+    """錯法鎖（2026-12-01）：跑測試時 run_case.main() 會在背景啟動連網的法規比對，
+    一次測試帶出 6 支同時抓全國法規資料庫的程序。測試環境一律不啟動。"""
+    import subprocess
+    called = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: called.append(a))
+    rc.start_law_version_check()
+    assert called == []
