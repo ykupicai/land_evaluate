@@ -103,6 +103,16 @@
     檢查: python
     函式: nlsc_buffer
 
+  # ── TDX 道路路網（2026-12-01 接入 road_access，國道／省道等級與路名）──────────
+  - id: tdx-road-network
+    名稱: TDX 道路路網（縣市）
+    影響: 臨路評估的「TDX鄰接最高等級道路」欄標「TDX查詢失敗」（LUIMAP 臨路判定照常）
+    檢查: text
+    # 不登入呼叫（每 IP 每日 20 次，健檢每週 1 次）；$top 必帶，不帶時整個縣市回空內容
+    url: https://tdx.transportdata.tw/api/basic/V3/Map/Road/Network/City/Tainan?%24top=1&%24format=JSON
+    必含文字: RoadClassName
+    逾時: 45
+
   # ── 坡地災害（2026-09-13 打通，交付口徑僅供交叉核對）──────────────────
   - id: landslide-cloud
     名稱: 山崩雲 API（順向坡、大規模崩塌、崩塌目錄）

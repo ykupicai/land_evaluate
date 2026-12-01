@@ -537,6 +537,38 @@ def _build_sites(joined, sitemap_csv):
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=parcels.crs)
 
 
+TDX_COLS = ["TDX鄰接最高等級道路", "TDX道路等級", "TDX中心線距離_m", "TDX逐塊"]
+
+
+def _add_tdx_columns(table, sites, joined, dist_m=30.0):
+    """加註 TDX 道路路網（國道／省道）的等級與路名（2026-12-01，左鎮案 LUIMAP 漏判台20線）。
+
+    只加欄、不改臨路三態判定與路寬數值。TDX 路網只含國道與省道、沒有路寬，距離量到中心線。
+    取不到（無網路、額度用盡、縣市無對應）一律標「TDX查詢失敗」續跑，不阻斷臨路評估。"""
+    try:
+        import tdx_road
+        base = gpd.read_file(joined, encoding="big5")
+        ccol = next((c for c in ("縣市", "20251201_1") if c in base.columns), None)
+        county = str(base.iloc[0][ccol]) if ccol else ""
+        roads = tdx_road.load_city(tdx_road.city_of(county))
+        roads = roads.to_crs(sites.crs) if sites.crs else roads
+        vals = []
+        for _, s in sites.iterrows():
+            blocks = tdx_road.nearest_by_block(s.geometry, roads, dist_m)
+            sm = tdx_road.summarize(blocks)
+            detail = "；".join(f"第{b['塊']}塊{b['道路等級']}"
+                              + (f" {b['路名']} {b['距離_m']}m" if b["距離_m"] is not None else "")
+                              for b in blocks)
+            vals.append([sm["鄰接最高等級道路"] or "（30m 內無國道／省道）", sm["道路等級"],
+                         sm["道路距離_m"], detail])
+    except (SystemExit, Exception) as exc:  # noqa: BLE001 — TDX 失敗不影響 LUIMAP 臨路結果
+        print(f"警告:TDX 道路路網查詢失敗（{type(exc).__name__}: {exc}），相關欄位標註失敗", file=sys.stderr)
+        vals = [[f"TDX查詢失敗", "", None, ""]] * len(sites)
+    for i, c in enumerate(TDX_COLS):
+        table[c] = [v[i] for v in vals]
+    return table
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--joined", required=True)
@@ -553,6 +585,10 @@ def main():
                     help="路寬量測:法向射線長度 m(預設60)")
     ap.add_argument("--width-gap", type=float, default=Cfg.width_gap,
                     help="路寬量測:取樣點到路緣容許間隔 m(預設8;逾此視為該點未鄰接道路)")
+    ap.add_argument("--no-tdx", action="store_true",
+                    help="不查 TDX 道路路網(國道／省道等級與路名)")
+    ap.add_argument("--tdx-dist", type=float, default=30.0,
+                    help="TDX 鄰接道路搜尋距離 m(量到道路中心線,預設30)")
     a = ap.parse_args()
     cfg = Cfg(buffer_m=a.buffer, tile_zoom=a.tile_zoom, width_sample=a.width_sample,
               width_search=a.width_search, width_gap=a.width_gap)
@@ -579,6 +615,8 @@ def main():
           file=sys.stderr)
 
     table = pd.DataFrame([_analyze_site(r, feats, cfg, tile_gap) for _, r in sites.iterrows()])
+    if not a.no_tdx:
+        table = _add_tdx_columns(table, sites, a.joined, a.tdx_dist)
 
     out.mkdir(parents=True, exist_ok=True)
     table.to_excel(out / "成果.xlsx", index=False)

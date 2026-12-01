@@ -49,3 +49,6 @@ styles/周邊地籍.qml
 # 本機 QGIS 符號庫與未整理圖資（2026-11-12）
 symbology-style.db
 國家風景區/
+
+# TDX 道路路網快取（scripts/tdx_road.py；依縣市下載，不進版控）
+道路路網_TDX/

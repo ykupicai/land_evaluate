@@ -29,3 +29,44 @@ def test_existing_dispersion_flag_kept():
 def test_median_already_wide_not_flagged_as_hidden():
     flags = ra._width_flags(10.0, 9.0, 12.0, 30, 40)
     assert not any("較寬道路" in f for f in flags)
+
+
+# ── TDX 道路路網加欄（2026-12-01）────────────────────────────
+def _fake_roads():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+    return gpd.GeoDataFrame({"RoadClassName": ["省道一般道路"], "RoadName": ["臺20線"]},
+                            geometry=[LineString([(115, -50), (115, 200)])], crs=3826)
+
+
+def _sites_and_joined(tmp_path):
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import MultiPolygon, box
+    geom = MultiPolygon([box(0, 0, 40, 40), box(60, 0, 100, 40)])
+    sites = gpd.GeoDataFrame({"site_id": ["S001"]}, geometry=[geom], crs=3826)
+    j = tmp_path / "基地.shp"
+    gpd.GeoDataFrame({"縣市": ["臺南市"], "地號": ["1"]}, geometry=[geom], crs=3826).to_file(j, encoding="big5")
+    return pd.DataFrame([{"site_id": "S001", "臨路狀態": "直接臨路"}]), sites, str(j)
+
+
+def test_tdx_columns_added_without_changing_judgement(tmp_path, monkeypatch):
+    import tdx_road
+    monkeypatch.setattr(tdx_road, "load_city", lambda city, refresh=False: _fake_roads())
+    table, sites, joined = _sites_and_joined(tmp_path)
+    out = ra._add_tdx_columns(table, sites, joined, 30)
+    assert out.loc[0, "臨路狀態"] == "直接臨路"                 # 原判定不動
+    assert out.loc[0, "TDX鄰接最高等級道路"] == "臺20線"
+    assert out.loc[0, "TDX中心線距離_m"] == 15.0
+    assert "第2塊省道一般道路" in out.loc[0, "TDX逐塊"] and "第1塊無" in out.loc[0, "TDX逐塊"]
+
+
+def test_tdx_failure_does_not_block(tmp_path, monkeypatch):
+    import tdx_road
+
+    def boom(city, refresh=False):
+        raise RuntimeError("額度用盡")
+    monkeypatch.setattr(tdx_road, "load_city", boom)
+    table, sites, joined = _sites_and_joined(tmp_path)
+    out = ra._add_tdx_columns(table, sites, joined, 30)
+    assert out.loc[0, "TDX鄰接最高等級道路"] == "TDX查詢失敗"
