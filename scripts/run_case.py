@@ -434,13 +434,21 @@ def assessment_followups(case_dir: Path) -> list[str]:
          ("環敏NGIS.json", "環敏NGIS.csv", "環境敏感套疊.csv")),
         ("國土功能分區逐筆核對（nluz_landzone.py）",
          ("國土功能分區_逐筆核對.csv", "國土功能分區.csv")),
-        ("禁止事由檢核（check_zones.py）",
-         ("禁止事由檢核.json", "禁止事由檢核.txt")),
         ("逐案場統計（persite_stats.py）", ("逐案場統計.json",)),
         ("案件狀態紀錄（STATE.md）", ("STATE.md",)),
     ]
     pending = [label for label, names in checks
                if not any((case_dir / name).exists() for name in names)]
+    # 評估範圍與逐單元檢核（2026-12-01 分析單元登記重新設計）：範圍未確認時檢核只算初步辨識
+    try:
+        import scope_decision as _sd
+        units, _, serr = _sd.confirmed_units(str(case_dir))
+    except Exception as e:  # noqa: BLE001
+        units, serr = None, str(e)
+    if serr:
+        pending.insert(0, f"評估範圍確認（合併／分別／先排除；scope_decision.py）：{serr}")
+    elif any(not (case_dir / "檢核" / u / "禁止事由檢核.json").exists() for u in units):
+        pending.insert(1, "禁止事由檢核（check_zones.py --all-units，逐分析單元）")
     if not any(p.suffix.lower() == ".pptx" for p in case_dir.glob("*.pptx")):
         pending.append("評估簡報與人工 QA")
     return pending
@@ -472,6 +480,31 @@ def cleanup_intermediate(case_dir: Path) -> list:
         except OSError as e:
             print(f"[run_case] 警告：清理 {rel} 失敗（{e}），保留不動", flush=True)
     return removed
+
+
+def start_law_version_check():
+    """每次啟動時比對規則庫的法規版本日與全國法規資料庫最新修正日（2026-12-01 使用者定案）。
+    官方網站一次要抓數十部法規、可能要幾分鐘，所以在**背景**跑、不擋產線；同一天內有快取不重抓。
+    先印上次的比對摘要，本次結果寫 outputs/_maintenance/law_version/法規版本比對.csv。失敗不影響產線。"""
+    import subprocess
+    out = REPO / "outputs" / "_maintenance" / "law_version"
+    try:
+        rpt = out / "法規版本比對.csv"
+        if rpt.exists():
+            import csv as _csv
+            with open(rpt, encoding="utf-8-sig", newline="") as fh:
+                rows = list(_csv.DictReader(fh))
+            n = sum(r.get("判定") == "待重核" for r in rows)
+            if n:
+                print(f"⚠ [法規版本] 上次比對有 {n} 條規則的法規已修正、待重核（{rpt}）")
+        out.mkdir(parents=True, exist_ok=True)
+        log = open(out / "最近一次執行.log", "w", encoding="utf-8")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen([sys.executable, "-X", "utf8", str(REPO / "scripts" / "law_version_check.py"), "--quiet"],
+                         stdout=log, stderr=subprocess.STDOUT, cwd=str(REPO), creationflags=flags)
+        print("[法規版本] 已在背景比對規則庫與全國法規資料庫最新修正日（結果見 outputs/_maintenance/law_version/）")
+    except Exception as e:  # noqa: BLE001 — 不阻斷產線
+        print(f"[法規版本] 背景比對未啟動：{e}")
 
 
 def main():
@@ -531,6 +564,7 @@ def main():
         case = Path(shp or lst or fetch).stem
     case_dir = REPO / "outputs" / case
     case_dir.mkdir(parents=True, exist_ok=True)
+    start_law_version_check()
     if fetch:
         # ⓪a 前置：抓完即為 trust-shp 輸入，後續與 --shp 完全同流程
         shp = str(fetch_roster(Path(fetch), case_dir))

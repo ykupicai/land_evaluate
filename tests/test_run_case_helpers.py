@@ -48,16 +48,21 @@ def test_assessment_followups_empty_case_lists_common_stages(tmp_path):
     pending = assessment_followups(tmp_path)
     assert "環境敏感套疊（ngis_sensitive.py）" in pending
     assert "國土功能分區逐筆核對（nluz_landzone.py）" in pending
-    assert "禁止事由檢核（check_zones.py）" in pending
+    assert any(p.startswith("評估範圍確認") for p in pending)              # 2026-12-01：先確認範圍
     assert "逐案場統計（persite_stats.py）" in pending
     assert "案件狀態紀錄（STATE.md）" in pending
     assert "評估簡報與人工 QA" in pending
 
 
 def test_assessment_followups_accepts_current_and_historical_artifacts(tmp_path):
-    for name in ("環境敏感套疊.csv", "國土功能分區.csv", "禁止事由檢核.txt",
+    import scope_decision as sd
+    for name in ("環境敏感套疊.csv", "國土功能分區.csv",
                  "逐案場統計.json", "STATE.md", "成果簡報.pptx"):
         (tmp_path / name).write_bytes(b"x")
+    sd.save(str(tmp_path), sd.confirm({"候選基地": {"S1": ["A段1"]}}, "分別", "王", "照這樣", {}))
+    assert assessment_followups(tmp_path) == ["禁止事由檢核（check_zones.py --all-units，逐分析單元）"]
+    (tmp_path / "檢核" / "S1").mkdir(parents=True)
+    (tmp_path / "檢核" / "S1" / "禁止事由檢核.json").write_bytes(b"x")
     assert assessment_followups(tmp_path) == []
 
 

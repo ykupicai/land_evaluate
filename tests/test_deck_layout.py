@@ -240,96 +240,6 @@ def test_deck_state_without_record_is_unknown(tmp_path):
     assert deck.deck_state(str(p))[0] == '無法確認'
 
 
-def _cz_json(tmp_path):
-    import json
-    (tmp_path / '禁止事由檢核.json').write_text(json.dumps([
-        {'名稱': '軍事禁限建地區', '判定': '須函詢'},
-        {'名稱': '營區200公尺', '判定': '須函詢'},
-        {'名稱': '面積門檻', '判定': '╳'}], ensure_ascii=False), encoding='utf-8')
-
-
-def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
-    """inquiry 未覆核：初評稿可出（提醒）、定稿不存檔；補齊覆核紀錄後定稿可存。"""
-    _cz_json(tmp_path)
-    deck.init(str(tmp_path), 'd.pptx')
-    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
-    deck.save()
-    assert '初評稿：2 項待覆核' in capsys.readouterr().out
-    assert (tmp_path / '覆核紀錄_待填.yaml').exists()
-
-    deck.init(str(tmp_path), 'f.pptx', final=True)
-    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
-    with pytest.raises(SystemExit, match='定稿模式'):
-        deck.save()
-    assert not (tmp_path / 'f.pptx').exists()
-
-    sha = deck._short_sha(str(tmp_path / '禁止事由檢核.json'))
-    (tmp_path / '覆核紀錄.yaml').write_text(
-        f'軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 國防部函○○號\n'
-        f'  總表項目: 軍事禁限建\n  採用結論: 經國防部函復不在禁限建範圍\n  檢核檔雜湊: {sha}\n'
-        f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n'
-        f'  總表項目: 營區距離\n  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
-
-    (tmp_path / '評估範圍.yaml').write_text(
-        '方式: 合併\n確認人: 王\n日期: 2026-12-01\n候選基地:\n  S001: [A段1]\n', encoding='utf-8')
-
-    def add_tbl(rows, name):
-        s = deck.new()
-        gf = s.shapes.add_table(len(rows) + 1, 2, 0, 0, Inches(6), Inches(2))
-        gf.name = name
-        gf.table.cell(0, 0).text, gf.table.cell(0, 1).text = '評估事項', '基地情形'
-        for i, (a, b) in enumerate(rows, 1):
-            gf.table.cell(i, 0).text, gf.table.cell(i, 1).text = a, b
-
-    def table_deck(rows, extra=None):
-        deck.init(str(tmp_path), 'f.pptx', final=True)
-        add_tbl(rows, deck.SUMMARY_NAME)
-        if extra:
-            add_tbl(extra, '附件表')
-
-    OK = [('軍事禁限建', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')]
-    # 擋：沒有總表；結論寫在別列；「不適用」缺席（R4-2）；附件表正確但總表待查、子字串項目（R5-3）
-    for rows, extra in (([], None),
-                        ([('軍事禁限建', '待查'), ('其他', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')], None),
-                        ([('軍事禁限建', '經國防部函復不在禁限建範圍')], None),
-                        ([('軍事禁限建', '仍待函詢'), ('營區距離', '周邊無營區')], OK),
-                        ([('軍事禁限建', '經國防部函復不在禁限建範圍'), ('非營區距離', '周邊無營區')], None)):
-        table_deck(rows, extra)
-        with pytest.raises(SystemExit, match='總表'):
-            deck.save()
-    table_deck(OK)
-    deck.save()
-    assert (tmp_path / 'f.pptx').exists()
-
-
-def test_review_record_missing_evidence_not_accepted(tmp_path):
-    _cz_json(tmp_path)
-    (tmp_path / '覆核紀錄.yaml').write_text(
-        '軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: \n', encoding='utf-8')
-    assert deck.pending_reviews(str(tmp_path)) == ['軍事禁限建地區', '營區200公尺']
-
-
-def test_review_bound_to_check_version_and_env_items(tmp_path):
-    """N5：缺採用結論、檢核重跑（雜湊變了）都不算完成；環敏對帳的須確認也要覆核；定稿缺檢核檔要擋。"""
-    import json
-    _cz_json(tmp_path)
-    old = deck._short_sha(str(tmp_path / '禁止事由檢核.json'))
-    (tmp_path / '覆核紀錄.yaml').write_text(
-        f'軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 函\n  檢核檔雜湊: {old}\n'
-        f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 照片\n'
-        f'  採用結論: 無\n  檢核檔雜湊: {old}\n', encoding='utf-8')
-    assert deck.pending_reviews(str(tmp_path)) == ['軍事禁限建地區']           # 缺採用結論
-    (tmp_path / '禁止事由檢核.json').write_text(json.dumps(
-        [{'名稱': '營區200公尺', '判定': '須函詢'}], ensure_ascii=False), encoding='utf-8')
-    assert deck.pending_reviews(str(tmp_path)) == ['營區200公尺']            # 檢核重跑 → 舊簽認失效
-    (tmp_path / '環敏對帳.csv').write_text('項目,須確認\n公路兩側禁建限建,是\n淹水潛勢,\n', encoding='utf-8-sig')
-    assert '環敏：公路兩側禁建限建' in deck.pending_reviews(str(tmp_path))
-    (tmp_path / '禁止事由檢核.json').unlink()
-    (tmp_path / '環敏對帳.csv').unlink()
-    assert deck.pending_reviews(str(tmp_path)) == []                           # 初評稿不擋
-    assert deck.pending_reviews(str(tmp_path), final=True)[0].startswith('（缺 禁止事由檢核.json')
-
-
 def test_overwrite_guard_independent_of_dump_and_unknown_without_records(tmp_path):
     """N7：.dump.txt 遺失時仍以完整雜湊擋手改；兩種紀錄都沒有也擋。"""
     from pptx.util import Pt
@@ -439,15 +349,6 @@ def test_save_rechecks_target_after_init(tmp_path):
     (tmp_path / 's.pptx').write_bytes(b'changed')       # force 模式明示覆寫
     deck.save()
     assert (tmp_path / 's.pptx.sha256.json').exists()
-
-
-def test_summary_review_keys_split_by_site(tmp_path):
-    """R5-3：同名不同案場的須函詢項目分開覆核。"""
-    import json
-    (tmp_path / '禁止事由檢核.json').write_text(json.dumps(
-        [{'名稱': 'x', '案場': 'S1', '判定': '須函詢'}, {'名稱': 'x', '案場': 'S2', '判定': '須函詢'}],
-        ensure_ascii=False), encoding='utf-8')
-    assert list(deck.review_items(str(tmp_path))) == ['x@S1', 'x@S2']
 
 
 def test_save_twice_in_same_session_and_external_change(tmp_path):

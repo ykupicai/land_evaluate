@@ -696,16 +696,8 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
     results.append(rec)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--joined", required=True, help="基地 shp（②的面積join）")
-    ap.add_argument("--checklist", nargs="+", required=True,
-                    help="config/檢核清單/ 下的 yaml 名（免副檔名，可多份）")
-    ap.add_argument("--sites", default=None, help="案場面 shp（有則逐案場輸出）")
-    ap.add_argument("--out", default=None, help="輸出資料夾（預設＝基地 shp 上兩層）")
-    a = ap.parse_args()
-
-    site = gpd.read_file(a.joined, engine="pyogrio")
+def _run(site, a, sites):
+    """對一份基地圖資跑全部檢核 → (log, results, bad)。"""
     su = site.geometry.union_all()
     # ★ 基地面積用 **dissolve 後的面積**，不可逐筆相加（2026-08-02 龍崎光電案實踩）：
     #   官方界址環對「內含飛地」的宗地，回的是**含飛地在內**的整圈範圍——龍崎案
@@ -721,13 +713,11 @@ def main():
         enclave_note = (f"⚠ 宗地幾何含內含飛地或重疊：逐筆相加 {raw:,.2f} m²、"
                         f"dissolve 後 {tot:,.2f} m²（差 {raw - tot:,.2f}）。"
                         f"**以 dissolve 面積為基地面積**，避免飛地被重複計入分母。")
-    sites = gpd.read_file(a.sites, engine="pyogrio") if a.sites else None
     county = ""
     for c in ("縣市名稱", "縣市"):
         if c in site.columns:
             county = str(site.iloc[0][c] or "").strip()
             break
-    out_dir = a.out or os.path.dirname(os.path.dirname(os.path.abspath(a.joined)))
 
     log, results = [], []
     log.append(f"基地 {len(site)} 筆、{tot:,.2f} m² = {tot/10000:.4f} 公頃　縣市：{county}")
@@ -793,23 +783,112 @@ def main():
     for gap in RULEBASE_KNOWN_GAPS:
         log.append(f"    ・{gap}")
 
-    # 評估範圍（2026-12-01 使用者裁示）：範圍未確認時本結果只是「初步辨識」，不可當正式分析；
-    # 每項記錄範圍版本，定稿時 deck_layout 比對，範圍變了要依新範圍重跑
-    import scope_decision as _sd
-    units, ver, serr = _sd.confirmed_units(out_dir)
-    for r in results:
-        r["評估範圍版本"] = ver
-    log.insert(0, (f"評估範圍：已確認（{'、'.join(units)}；範圍版本 {ver}）" if units else
-                   f"⚠ 評估範圍未確認——本結果僅供釐清範圍的初步辨識，不可作為正式分析結論（{serr}）"))
+    return log, results, bad
+
+
+def _gdf_key(site) -> list:
+    """基地圖資各列的地號鍵（段＋正規化地號），與 評估範圍.yaml 的地號鍵同一寫法。"""
+    from shp_trust_utils import F_LANDNO, F_SEG, normalize_landno
+    ln = next((c for c in F_LANDNO if c in site.columns), None)
+    sg = next((c for c in F_SEG if c in site.columns), None)
+    if not ln:
+        raise SystemExit("基地圖資找不到地號欄，無法依分析單元篩選")
+    return [f"{str(r[sg]).strip() if sg else ''}{normalize_landno(r[ln])}" for _, r in site.iterrows()]
+
+
+def _sha(path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for blk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def geom_hash(site) -> str:
+    """基地幾何雜湊：依地號鍵排序後的 WKB，供版本閘門比對資料是否變動。"""
+    import hashlib
+    keys = _gdf_key(site)
+    h = hashlib.sha256()
+    for k, g in sorted(zip(keys, site.geometry), key=lambda x: x[0]):
+        h.update(k.encode("utf-8")); h.update(g.wkb if g is not None else b"")
+    return h.hexdigest()[:16]
+
+
+def fingerprint(unit, keys, site, scope_hash, joined, checklists) -> dict:
+    """單元檢核結果的輸入指紋（2026-12-01 分析單元登記重新設計第二、四處）。"""
+    return {"單元": unit, "地號": sorted(keys), "基地來源": os.path.abspath(joined),
+            "基地幾何雜湊": geom_hash(site), "範圍確認雜湊": scope_hash,
+            "規則庫雜湊": _sha(RULE_LIB_CSV)[:16] if os.path.exists(RULE_LIB_CSV) else "",
+            "清單雜湊": {cl: _sha(os.path.join(CFG_DIR, cl + ".yaml"))[:16] for cl in checklists},
+            "產出時間": datetime.datetime.now().isoformat(timespec="seconds")}
+
+
+def _write(dest, log, results, meta):
+    os.makedirs(dest, exist_ok=True)
     txt = "\n".join(log)
     print(txt)
-    os.makedirs(out_dir, exist_ok=True)
-    io.open(os.path.join(out_dir, "禁止事由檢核.txt"), "w",
-            encoding="utf-8").write(txt)
-    io.open(os.path.join(out_dir, "禁止事由檢核.json"), "w",
-            encoding="utf-8").write(json.dumps(results, ensure_ascii=False, indent=1))
-    print(f"\n→ {os.path.join(out_dir, '禁止事由檢核.txt')} / .json")
-    return 1 if bad else 0
+    io.open(os.path.join(dest, "禁止事由檢核.txt"), "w", encoding="utf-8").write(txt)
+    io.open(os.path.join(dest, "禁止事由檢核.json"), "w", encoding="utf-8").write(
+        json.dumps({**meta, "結果": results}, ensure_ascii=False, indent=1))
+    print(f"\n→ {os.path.join(dest, '禁止事由檢核.txt')} / .json")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--joined", required=True, help="基地 shp（②的面積join）")
+    ap.add_argument("--checklist", nargs="+", required=True,
+                    help="config/檢核清單/ 下的 yaml 名（免副檔名，可多份）")
+    ap.add_argument("--sites", default=None, help="案場面 shp（有則逐案場輸出）")
+    ap.add_argument("--out", default=None, help="案件資料夾（預設＝基地 shp 上兩層）")
+    ap.add_argument("--unit", default=None, help="只跑某一個已確認的分析單元")
+    ap.add_argument("--all-units", action="store_true", help="逐一跑全部已確認的分析單元")
+    a = ap.parse_args()
+
+    site_all = gpd.read_file(a.joined, engine="pyogrio")
+    sites = gpd.read_file(a.sites, engine="pyogrio") if a.sites else None
+    case_dir = a.out or os.path.dirname(os.path.dirname(os.path.abspath(a.joined)))
+    # 評估範圍（2026-12-01 使用者裁示＋分析單元登記重新設計）：正式檢核**逐分析單元**、只拿該單元的地號計算；
+    # 範圍未確認時只能做初步辨識，輸出到 檢核/_初步辨識/、標用途、以非零碼結束
+    import scope_decision as _sd
+    units, shash, serr = _sd.confirmed_units(case_dir)
+    if not (a.unit or a.all_units):
+        log, results, bad = _run(site_all, a, sites)
+        note = ("⚠ 初步辨識：未指定分析單元（--unit／--all-units），不可作為正式分析結論" if units else
+                f"⚠ 初步辨識：評估範圍未確認，不可作為正式分析結論（{serr}）")
+        log.insert(0, note)
+        for r in results:
+            r["用途"] = "初步辨識"
+        _write(os.path.join(case_dir, "檢核", "_初步辨識"), log, results,
+               {"用途": "初步辨識", "說明": note, "地號": sorted(_gdf_key(site_all))})
+        return 2
+    if serr:
+        print(f"✖ 評估範圍未確認，不能跑正式檢核：{serr}")
+        return 3
+    targets = list(units) if a.all_units else [a.unit]
+    if a.unit and a.unit not in units:
+        print(f"✖ 分析單元「{a.unit}」不在已確認範圍中：{list(units)}")
+        return 3
+    keys = _gdf_key(site_all)
+    code = 0
+    for u in targets:
+        want = set(units[u])
+        mask = [k in want for k in keys]
+        got = {k for k, m in zip(keys, mask) if m}
+        if got != want or sum(mask) != len(want):
+            print(f"✖ 分析單元「{u}」的地號與基地圖資對不上：缺 {sorted(want - got)[:5]}，"
+                  f"重複 {sum(mask) - len(got)} 筆——不計算，請先修正圖資或重新確認範圍")
+            code = 3
+            continue
+        site = site_all[mask].copy()
+        log, results, bad = _run(site, a, sites)
+        fp = fingerprint(u, got, site, shash, a.joined, a.checklist)
+        log.insert(0, f"分析單元：{u}（{len(got)} 筆；範圍確認雜湊 {shash}）")
+        for r in results:
+            r["用途"] = "正式"
+        _write(os.path.join(case_dir, "檢核", u), log, results, {"用途": "正式", "輸入指紋": fp})
+        code = max(code, 1 if bad else 0)
+    return code
 
 
 if __name__ == "__main__":
