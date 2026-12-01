@@ -96,6 +96,17 @@ def test_declared_dev_type_resolves_manual(monkeypatch):
     assert r["判定"] == "不適用" and "不屬" in r["不適用理由"]
 
 
+def test_declared_path_resolves_manual(monkeypatch):
+    trig = {"LUR-030-3": {"組合": "全部", "條件": [{"地區": "非都市"}], "須人工判斷": "走變更編定且位於二級才適用"}}
+    monkeypatch.setattr(cz, "load_triggers", lambda path=None: trig)
+    site = _site(["一般農業區"] * 2, ["農牧用地"] * 2)
+    item = {"類型": "note", "名稱": "二級", "級別": "△", "規則編號": ["LUR-030-3"]}
+    assert _run(item, site)["判定"].startswith("須人工確認")
+    item["_辦理路徑認定"] = {"LUR-030-3": "變更編定"}
+    r = _run(item, site)
+    assert r["判定"] == "△" and "變更編定" in r["適用依據"]
+
+
 def test_rule_without_structure_unchanged(monkeypatch):
     item = {"類型": "note", "名稱": "x", "級別": "△", "規則編號": ["WRA-002", "ZZ-1"]}
     assert _run_trig(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2), monkeypatch)["判定"] == "△"

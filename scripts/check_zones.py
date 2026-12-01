@@ -518,7 +518,7 @@ def _rule_cond(c: dict) -> tuple[dict, list]:
     return out, manual
 
 
-def rule_groups(rule_ids, triggers: dict, declared: dict | None = None):
+def rule_groups(rule_ids, triggers: dict, declared: dict | None = None, paths: dict | None = None):
     """清單項目的規則編號 → 條件組清單 [(rule_id, 條件, 須人工判斷說明)]（任一組成立即適用）；
     任一規則沒有結構 → None（不套用，照舊檢核）。
 
@@ -528,8 +528,13 @@ def rule_groups(rule_ids, triggers: dict, declared: dict | None = None):
     declared＝清單頂層「開發樣態認定」{rule_id: 說明}（2026-12-01 使用者裁示：開發樣態依申請目的
     自動判斷，不再問人）。說明以「不屬」開頭 → 該規則不適用；其他值 → 開發樣態已認定、不再須人工判斷
     （該規則若還有其他程式判不了的鍵，如山坡地可利用限度，仍須人工確認）。未宣告者照規格須人工確認。
+
+    paths＝清單頂層「辦理路徑認定」{rule_id: 路徑}（2026-12-02 使用者同意）：規則庫須人工判斷只問辦理路徑
+    與所在環敏等級時用；宣告後不再須人工判斷，所在等級由本項套疊命中與否決定（只宣告在套疊二級環敏圖層的清單）。
+    值以「不屬」開頭 → 該規則不適用。
     """
     declared = declared or {}
+    paths = paths or {}
     if not rule_ids or any(r not in triggers for r in rule_ids):
         return None
     groups = []
@@ -554,6 +559,12 @@ def rule_groups(rule_ids, triggers: dict, declared: dict | None = None):
                 note = f"{'、'.join(man)}須人工判斷" if man else ""
             else:
                 note = st.get("須人工判斷") or (f"{'、'.join(man)}須人工判斷" if man else "")
+            pv = str(paths.get(rid) or "").strip()
+            if pv:      # 清單宣告辦理路徑（2026-12-02 使用者同意）：路徑已知、等級由本項套疊決定
+                if pv.startswith("不屬"):
+                    o, note = {"_不屬樣態": f"辦理路徑{pv}"}, ""
+                else:
+                    o, note = {**o, "_樣態依據": f"辦理路徑＝{pv}"}, ""
             groups.append((rid, o, f"{rid}：{note}" if note else ""))
     return groups
 
@@ -573,7 +584,7 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
     else:
         triggers = load_triggers() if triggers is None else triggers
         groups = rule_groups(normalize_rule_ids(item.get("規則編號")), triggers,
-                             item.get("_開發樣態認定"))
+                             item.get("_開發樣態認定"), item.get("_辦理路徑認定"))
         if not groups:
             return True, "", site_gdf, ""
     reasons, unknown = [], False
@@ -976,6 +987,8 @@ def _run(site, a, sites):
         for item in cfg.get("檢核項目", []):
             if cfg.get("開發樣態認定"):
                 item = {**item, "_開發樣態認定": cfg["開發樣態認定"]}
+            if cfg.get("辦理路徑認定"):
+                item = {**item, "_辦理路徑認定": cfg["辦理路徑認定"]}
             run_item(item, site, su, tot, sites, county, log, results)
         log.append("")
 
