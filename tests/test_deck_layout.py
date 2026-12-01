@@ -189,3 +189,108 @@ def test_abbreviation_warnings(tmp_path, capsys):
     out = capsys.readouterr().out
     assert '簡稱「自治條例」在第2頁才定義，但第2頁已先使用' in out
     assert '簡稱「作業規範」' in out and '未再使用' in out
+
+# ── Codex 複查修正（2026-12-01）────────────────────────────────
+def test_reordered_slides_detected(tmp_path):
+    """錯法鎖：頁序調換後頁碼沒改（原本比對的是加頁首當下的頁數，抓不到）。"""
+    deck.init(str(tmp_path), 'ro.pptx')
+    deck.new()
+    deck.header(deck.new(), '甲', '', 2)
+    deck.header(deck.new(), '乙', '', 3)
+    lst = deck._prs.slides._sldIdLst
+    ids = list(lst); lst.remove(ids[2]); lst.insert(1, ids[2])   # 1,3,2
+    with pytest.raises(SystemExit, match='頁碼'):
+        deck.save()
+
+
+def test_abbreviation_same_block_and_full_name(tmp_path, capsys):
+    deck.init(str(tmp_path), 'ab2.pptx')
+    deck.new()
+    s = deck.new(); deck.header(s, '基礎資料', '', 2)
+    deck.tb(s, 0, Inches(2), Inches(8), Inches(1),
+            '依自治條例辦理；「臺南市某某自治條例」（簡稱自治條例）。另見自治條例§19。')
+    deck.tb(s, 0, Inches(3), Inches(8), Inches(1),
+            '「甲乙丙作業規範」（簡稱作業規範）。依甲乙丙作業規範§14。')
+    deck.save()
+    out = capsys.readouterr().out
+    assert '簡稱「自治條例」在第2頁才定義，但第2頁已先使用' in out      # 同框先用
+    assert '「作業規範」' in out and '未再使用' in out                  # 全名內字樣不算使用
+
+
+def test_hash_detects_font_size_change(tmp_path):
+    """錯法鎖：舊指紋只記位置與文字，改字級／高度抓不到；改用完整檔案雜湊。"""
+    from pptx.util import Pt
+    deck.init(str(tmp_path), 'h.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    p = tmp_path / 'h.pptx'
+    assert deck.deck_state(str(p))[0] == '未偵測到變動'
+    prs = Presentation(p)
+    prs.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].font.size = Pt(40)
+    prs.save(p)
+    assert deck.deck_state(str(p))[0] == '已修改'
+    with pytest.raises(SystemExit, match='手改'):
+        deck.init(str(tmp_path), 'h.pptx')
+
+
+def test_deck_state_without_record_is_unknown(tmp_path):
+    p = tmp_path / 'old.pptx'
+    Presentation().save(p)
+    assert deck.deck_state(str(p))[0] == '無法確認'
+
+
+def _cz_json(tmp_path):
+    import json
+    (tmp_path / '禁止事由檢核.json').write_text(json.dumps([
+        {'名稱': '軍事禁限建地區', '判定': '須函詢'},
+        {'名稱': '營區200公尺', '判定': '須函詢'},
+        {'名稱': '面積門檻', '判定': '╳'}], ensure_ascii=False), encoding='utf-8')
+
+
+def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
+    """inquiry 未覆核：初評稿可出（提醒）、定稿不存檔；補齊覆核紀錄後定稿可存。"""
+    _cz_json(tmp_path)
+    deck.init(str(tmp_path), 'd.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    assert '初評稿：2 項待覆核' in capsys.readouterr().out
+    assert (tmp_path / '覆核紀錄_待填.yaml').exists()
+
+    deck.init(str(tmp_path), 'f.pptx', final=True)
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    with pytest.raises(SystemExit, match='定稿模式'):
+        deck.save()
+    assert not (tmp_path / 'f.pptx').exists()
+
+    (tmp_path / '覆核紀錄.yaml').write_text(
+        '軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 國防部函○○號\n'
+        '營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n', encoding='utf-8')
+    deck.init(str(tmp_path), 'f.pptx', final=True)
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    assert (tmp_path / 'f.pptx').exists()
+
+
+def test_review_record_missing_evidence_not_accepted(tmp_path):
+    _cz_json(tmp_path)
+    (tmp_path / '覆核紀錄.yaml').write_text(
+        '軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: \n', encoding='utf-8')
+    assert deck.pending_reviews(str(tmp_path)) == ['軍事禁限建地區', '營區200公尺']
+
+def test_skill_template_passes_all_save_gates(tmp_path):
+    """skill 的內容檔範本實際跑一次：頁碼、章節、總表格式、markdown 等存檔檢查全部通過（Codex 複查）。"""
+    import os
+    import shutil
+    import subprocess
+    tpl = Path.home() / ".claude" / "skills" / "parcel-briefing-deck" / "references" / "build_deck_範本.py"
+    if not tpl.exists():
+        pytest.skip("本機沒有 skills repo")
+    shutil.copy(tpl, tmp_path / "build_deck.py")
+    img = tmp_path / "圖檔_maxmap" / "S001_S001宗基地"
+    img.mkdir(parents=True)
+    Image.new("RGB", (141, 100), "white").save(img / "正射套疊.png")
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "scripts"))
+    r = subprocess.run([sys.executable, "-X", "utf8", str(tmp_path / "build_deck.py")],
+                       cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (tmp_path / "日期案名評估簡報.pptx").exists()

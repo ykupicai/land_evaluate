@@ -13,7 +13,7 @@ import road_access as ra  # noqa: E402
 def test_narrow_median_hides_wide_road():
     """錯法鎖：中位數 3.16 m 判不足 8 m，但基地其實緊鄰台20線（左鎮案）。"""
     flags = ra._width_flags(3.16, 2.0, 15.0, 30, 40, n_parts=6)
-    assert any("較寬道路" in f and "15.0m" in f for f in flags)
+    assert any("局部量測值達8m" in f and "15.0m" in f and "取樣偏差" in f for f in flags)
     assert any("分6塊" in f for f in flags)
 
 
@@ -28,7 +28,7 @@ def test_existing_dispersion_flag_kept():
 
 def test_median_already_wide_not_flagged_as_hidden():
     flags = ra._width_flags(10.0, 9.0, 12.0, 30, 40)
-    assert not any("較寬道路" in f for f in flags)
+    assert not any("局部量測值" in f for f in flags)
 
 
 # ── TDX 道路路網加欄（2026-12-01）────────────────────────────
@@ -70,3 +70,13 @@ def test_tdx_failure_does_not_block(tmp_path, monkeypatch):
     table, sites, joined = _sites_and_joined(tmp_path)
     out = ra._add_tdx_columns(table, sites, joined, 30)
     assert out.loc[0, "TDX鄰接最高等級道路"] == "TDX查詢失敗"
+
+def test_no_measurement_flagged_only_when_road_present():
+    assert "路寬無有效量測(須人工確認)" in ra._width_flags(None, None, None, 0, 40, has_road=True)
+    assert ra._width_flags(None, None, None, 0, 40, has_road=False) == []
+    assert ra._width_flags(0, None, None, 0, 40, has_road=True) == ["路寬無有效量測(須人工確認)"]
+
+
+def test_partial_stats_still_flag_wide_sample():
+    """中位數缺、最大值達 8 m（邊界：缺單一統計值）仍要提醒。"""
+    assert any("局部量測值達8m" in f for f in ra._width_flags(None, None, 9.5, 3, 40, has_road=True))

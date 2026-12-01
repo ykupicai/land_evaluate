@@ -112,13 +112,13 @@ _missing_pics: list = []      # 缺圖登記簿：(頁碼, 檔名)；save() 會�
 NUMERALS = ["壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖", "拾",
             "拾壹", "拾貳", "拾參", "拾肆", "拾伍", "拾陸", "拾柒", "拾捌", "拾玖", "貳拾"]
 _chapter_log: list = []       # (頁碼, 主標, 章節字或 None)；chapter=False 的頁不登記
-_page_log: list = []          # (實際第幾頁, header 寫的頁碼)；save() 檢查兩者一致
+_page_log: list = []          # (slide_id, header 寫的頁碼)；save() 依存檔當下實際頁序檢查
 
-# ── 頁碼／交互參照／法規簡稱檢查（2026-12-01，Codex 檢視 P1）──────────────
+# ── 頁碼／交互參照／法規簡稱檢查（2026-12-01，Codex 檢視 P1；同日複查修正）──────────
 # 起因：左鎮案改頁序後頁碼與「詳第N頁」交互參照沒跟著改；法規簡稱有「定義前就先用」與
-# 「定義了卻只出現一次」兩種錯。頁碼與交互參照錯＝擋下存檔；簡稱問題只提醒（判讀有誤判空間）。
-_XREF_RE = _re.compile(r"第\s*(\d+)\s*(?:[、,，及與至～~-]\s*(\d+)\s*)*頁")
-_ABBR_RE = _re.compile(r"（(?:以下)?簡稱「?([^）」」]{1,20})」?）")
+# 「定義了卻只出現一次」兩種錯。頁碼與交互參照超出範圍＝擋下存檔；簡稱問題只提醒。
+# ⚠ 交互參照只驗頁碼「存在」，指到的頁是不是那個主題仍須人工看。
+_ABBR_RE = _re.compile(r"(?:「([^」]{2,60})」)?（(?:以下)?簡稱「?([^）」]{1,20})」?）")
 
 
 def _slide_texts():
@@ -137,10 +137,12 @@ def _slide_texts():
 
 
 def _check_pages():
-    """頁首頁碼須等於實際頁序；「第N頁」交互參照須落在 1..總頁數。回傳問題清單。"""
-    bad = [f"第{real}頁的頁首頁碼寫成 {pg}" for real, pg in _page_log
-           if str(pg).strip() and str(pg).strip() != str(real)]
-    n = len(_prs.slides._sldIdLst)
+    """頁首頁碼須等於**存檔當下**的實際頁序（以 slide_id 對回，調換頁序也抓得到）；
+    「第N頁」交互參照須落在 1..總頁數。回傳問題清單。"""
+    order = {s.slide_id: i for i, s in enumerate(_prs.slides, 1)}
+    bad = [f"第{order[sid]}頁的頁首頁碼寫成 {pg}" for sid, pg in _page_log
+           if sid in order and str(pg).strip() and str(pg).strip() != str(order[sid])]
+    n = len(order)
     for i, t in _slide_texts():
         for m in _re.finditer(r"第\s*([\d、,，及與至～~\-\s]+?)\s*頁", t):
             for num in _re.findall(r"\d+", m.group(1)):
@@ -150,30 +152,120 @@ def _check_pages():
 
 
 def _check_abbreviations():
-    """法規簡稱：定義前已使用、定義後未再使用。回傳提醒清單（不擋存檔）。"""
+    """法規簡稱：定義前已使用（含同一文字框）、定義後未再使用。回傳提醒清單（不擋存檔）。
+    法規全名（定義前「…」內的文字）裡出現的簡稱字樣不算使用。"""
     texts = _slide_texts()
-    flat = []                                           # (頁, 文字, 全域起點)
-    pos = 0
+    flat, pos = [], 0                                   # (頁, 全域起點)
     for i, t in texts:
-        flat.append((i, t, pos)); pos += len(t) + 1
-    joined = "\n".join(t for _, t, _ in flat)
+        flat.append((i, pos)); pos += len(t) + 1
+    joined = "\n".join(t for _, t in texts)
+
+    def page_at(p):
+        return next(i for i, s in reversed(flat) if s <= p)
+
+    defs = list(_ABBR_RE.finditer(joined))
+    full_spans = []                                     # 全名與定義括號本身不算「使用」
+    for m in defs:
+        full_spans.append((m.start(), m.end()))
+        if m.group(1):
+            for fm in _re.finditer(_re.escape(m.group(1)), joined):
+                full_spans.append((fm.start(), fm.end()))
+
+    def uses(ab):
+        return [u.start() for u in _re.finditer(_re.escape(ab), joined)
+                if not any(s <= u.start() < e for s, e in full_spans)]
+
     warn, seen = [], set()
-    for m in _ABBR_RE.finditer(joined):
-        ab = m.group(1).strip()
+    for m in defs:
+        ab = m.group(2).strip()
         if not ab or ab in seen:
             continue
         seen.add(ab)
-        page = next(i for i, t, p in reversed(flat) if p <= m.start())
-        # 定義所在文字塊之前的文字塊若已出現簡稱 → 定義前先用
-        block_start = next(p for i, t, p in reversed(flat) if p <= m.start())
-        if ab in joined[:block_start]:
-            first = joined.find(ab)
-            pg0 = next(i for i, t, p in reversed(flat) if p <= first)
-            warn.append(f"簡稱「{ab}」在第{page}頁才定義，但第{pg0}頁已先使用")
-        if ab not in joined[m.end():]:
-            warn.append(f"簡稱「{ab}」（第{page}頁定義）之後未再使用，只出現一次的法規寫全名即可")
+        u = uses(ab)
+        before = [p for p in u if p < m.start()]
+        if before:
+            warn.append(f"簡稱「{ab}」在第{page_at(m.start())}頁才定義，但第{page_at(before[0])}頁已先使用")
+        if not [p for p in u if p >= m.end()]:
+            warn.append(f"簡稱「{ab}」（第{page_at(m.start())}頁定義）之後未再使用，只出現一次的法規寫全名即可")
     return warn
 
+
+# ── 簡報檔指紋：判斷定稿是否被修改（2026-12-01 Codex 複查）──────────────────
+# 舊的 _dump_pptx 只記位置與文字，改高度、字級、框線、圖片都抓不到。存檔時另存完整檔案
+# 雜湊與內容檔／引擎雜湊；判斷結果分三種，**不宣稱「已驗證可重產」**（那需要實際重建比對）。
+def _sha256(path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def deck_state(pptx_path: str) -> tuple[str, str]:
+    """簡報定稿狀態 → (狀態, 說明)。狀態：
+    「已修改」＝檔案雜湊與產出時不同（人工修改或另存），內容檔不可重產；
+    「未偵測到變動」＝雜湊相同，但未經重建比對，不等於已驗證可重產；
+    「無法確認」＝沒有產出紀錄（舊案只有 .dump.txt 或都沒有）。"""
+    import json as _json
+    meta = pptx_path + ".sha256.json"
+    if not os.path.exists(meta):
+        return "無法確認", "沒有產出雜湊紀錄（2026-12-01 前產出，或非由 deck_layout 產出）"
+    rec = _json.loads(io.open(meta, encoding="utf-8").read())
+    if _sha256(pptx_path) != rec.get("pptx_sha256"):
+        return "已修改", "簡報檔雜湊與產出時不同（人工修改或另存），內容檔已落後"
+    deck = os.path.join(os.path.dirname(pptx_path), "build_deck.py")
+    if os.path.exists(deck) and rec.get("build_deck_sha256") and _sha256(deck) != rec["build_deck_sha256"]:
+        return "已修改", "build_deck.py 在產出後又被修改，與簡報檔不同步"
+    return "未偵測到變動", "簡報與產出時一致；未經重建比對，不等於已驗證可重產"
+
+
+def _write_sha(out_path: str):
+    import json as _json
+    from datetime import datetime
+    deck = os.path.join(os.path.dirname(out_path), "build_deck.py")
+    rec = {"pptx_sha256": _sha256(out_path),
+           "build_deck_sha256": _sha256(deck) if os.path.exists(deck) else "",
+           "deck_layout_sha256": _sha256(__file__),
+           "產出時間": datetime.now().isoformat(timespec="seconds")}
+    io.open(out_path + ".sha256.json", "w", encoding="utf-8").write(
+        _json.dumps(rec, ensure_ascii=False, indent=1))
+
+
+# ── 須函詢／須確認項目的覆核紀錄（2026-12-01 Codex 複查）────────────────────
+# 案件資料夾有 禁止事由檢核.json 時，判定為「須函詢／須確認」的項目要在 覆核紀錄.yaml 記下
+# 狀態（已確認／不適用）、確認人、日期、證據。初評稿（final=False）只提醒；定稿（final=True）
+# 缺紀錄就不存檔。△（待後續法定審議）不在此列，初評仍可交付。
+REVIEW_FILE = "覆核紀錄.yaml"
+_final = False
+
+
+def pending_reviews(case_dir: str) -> list[str]:
+    """回傳尚未完成覆核的項目名稱（純函式＋讀檔，可單測）。"""
+    import json as _json
+    cz = os.path.join(case_dir, "禁止事由檢核.json")
+    if not os.path.exists(cz):
+        return []
+    items = _json.loads(io.open(cz, encoding="utf-8").read())
+    need = [r.get("名稱", "?") for r in items
+            if "函詢" in str(r.get("判定", "")) or "確認" in str(r.get("判定", ""))]
+    rec = {}
+    rp = os.path.join(case_dir, REVIEW_FILE)
+    if os.path.exists(rp):
+        import yaml
+        rec = yaml.safe_load(io.open(rp, encoding="utf-8").read()) or {}
+    ok = {k for k, v in rec.items() if isinstance(v, dict)
+          and str(v.get("狀態", "")) in ("已確認", "不適用")
+          and all(v.get(f) is not None and str(v.get(f)).strip() for f in ("確認人", "日期", "證據"))}
+    return [n for n in dict.fromkeys(need) if n not in ok]
+
+
+def _write_review_template(case_dir: str, names: list[str]):
+    lines = ["# 覆核紀錄範本：複製到 覆核紀錄.yaml 後逐項填寫。狀態只能填 已確認／不適用；",
+             "# 確認人、日期、證據（函文字號、查詢結果、現勘照片等）必填，採用結論寫總表採用的說法。"]
+    for n in names:
+        lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  採用結論: "]
+    io.open(os.path.join(case_dir, "覆核紀錄_待填.yaml"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 def _auto_chapter(main, chapter):
     """決定本頁章節字。chapter=None → 自動；字串 → 照用；False → 本頁刻意不放（不登記、不檢查）。"""
@@ -243,14 +335,19 @@ def _dump_pptx(path: str) -> str:
 
 
 def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
-         force: bool = False):
+         force: bool = False, final: bool = False):
     """開一份新簡報。case_dir＝案件資料夾（outputs/<案>）。
 
     ★防蓋改鎖（2026-07-29 實錯後新增）：save() 會同時寫 `<pptx>.dump.txt` 指紋。
     下次 init() 時若磁碟上的 pptx 與指紋不符＝**使用者在 PowerPoint 手改過**，
     直接硬停——先把手改內容回寫進 build_deck.py（或確認要放棄）再 init(force=True)。
-    安南案 2026-07-29 就是重建前沒比對，把使用者整輪手改蓋掉。"""
-    global _prs, _blank, _grid, _here, _img, _out
+    安南案 2026-07-29 就是重建前沒比對，把使用者整輪手改蓋掉。
+    2026-12-01 起另比完整檔案雜湊（`<pptx>.sha256.json`），改字級、高度、圖片也擋得住。
+
+    final：True＝定稿，`禁止事由檢核.json` 的須函詢／須確認項目未在 覆核紀錄.yaml 完成覆核就不存檔；
+    False（預設）＝初評稿，只提醒並寫 覆核紀錄_待填.yaml。"""
+    global _prs, _blank, _grid, _here, _img, _out, _final
+    _final = final
     _missing_pics.clear()      # 每份簡報獨立計算缺圖
     _chapter_log.clear()       # 章節字也每份簡報重新編號
     _page_log.clear()          # 頁碼檢查也每份簡報重新登記
@@ -262,7 +359,13 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
             old = io.open(fp_path, encoding="utf-8").read()
         except Exception:  # noqa: BLE001 — 指紋讀不出來就不擋
             now = old = None
-        if now is not None and now != old:
+        sha_changed = False
+        meta = out_path + ".sha256.json"
+        if os.path.exists(meta):
+            import json as _json
+            sha_changed = _sha256(out_path) != _json.loads(
+                io.open(meta, encoding="utf-8").read()).get("pptx_sha256")
+        if (now is not None and now != old) or sha_changed:
             raise SystemExit(
                 "★ 磁碟上的簡報與上次腳本輸出不一致——使用者已在 PowerPoint 手改過！\n"
                 "  重建會蓋掉手改。請先：\n"
@@ -341,7 +444,7 @@ def header(slide, main, sub, page, chapter=None):
     給號，新主標進位、同一主標的續頁沿用同一個字（2026-08-20 使用者定案「每頁都顯示」）。
     給字串＝手動指定（舊 build_deck 逐頁明寫者照舊有效）；給 False＝本頁刻意不放章節字。
     save() 會檢查缺字、跳號、同字不同章，有問題不存檔。"""
-    _page_log.append((len(_prs.slides._sldIdLst), page))   # (實際第幾頁, 頁首寫的頁碼)
+    _page_log.append((slide.slide_id, page))   # 以 slide_id 綁定，存檔時對回實際頁序
     if chapter is not False:                  # False＝刻意不放，不登記也不檢查
         chapter = _auto_chapter(main, chapter)
         _chapter_log.append((page, main, chapter))
@@ -600,7 +703,18 @@ def save():
             print(f"  ✖ {b}")
         raise SystemExit("章節字（壹/貳/參…）有缺漏或順序錯誤，未存檔。build_deck 不寫 chapter= "
                          "即由引擎依主標自動編號；手寫的請改正或刪掉讓引擎自動給")
+    pend = pending_reviews(_here)
+    if pend:
+        mark = "✖" if _final else "⚠"
+        for n in pend[:15]:
+            print(f"  {mark} 須函詢／須確認項目未完成覆核：{n}")
+        _write_review_template(_here, pend)
+        if _final:
+            raise SystemExit(f"定稿模式：{len(pend)} 項須函詢／須確認未在 {REVIEW_FILE} 完成覆核"
+                             "（狀態、確認人、日期、證據），未存檔。範本已寫入 覆核紀錄_待填.yaml")
+        print(f"  （初評稿：{len(pend)} 項待覆核，定稿前須補 {REVIEW_FILE}；範本見 覆核紀錄_待填.yaml）")
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
+    _write_sha(_out)
     print("saved", _out)
     print("slides", len(_prs.slides._sldIdLst))

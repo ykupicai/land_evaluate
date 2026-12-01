@@ -65,42 +65,41 @@ RESULT = re.compile(r"(檢核|統計|綠帶|環敏|環境敏感|周邊使用地|
                     r"分塊面積|連通|對帳|解析|欄位對照|聚落|坡度|臨路比對)")
 
 
-def deck_drift(src: Path) -> list:
-    """簡報定稿是否已與內容檔脫鉤（2026-12-01，Codex 檢視 P1）。
+def deck_states(src: Path) -> list:
+    """簡報定稿狀態（2026-12-01 Codex 複查修正）：回 [(pptx 檔名, 狀態, 說明)]。
 
-    deck_layout.save() 存檔時會寫 `<pptx>.dump.txt` 指紋；之後 pptx 被人工修改，
-    指紋即不符——此時 pptx 才是最終權威、build_deck.py 已落後，重跑會蓋掉人工定稿。
-    回傳 [(pptx 檔名, 原因)]；空清單＝可由 build_deck.py 重產。"""
-    deck = src / "build_deck.py"
-    if not deck.exists():
+    狀態取自 deck_layout.deck_state（完整檔案雜湊，改字級、高度、圖片都抓得到）：
+    「已修改」→ 內容檔不可重產；「未偵測到變動」→ 未經重建比對，不等於已驗證可重產；
+    「無法確認」→ 沒有產出紀錄。有 build_deck.py 卻找不到任何簡報，也列「無法確認」。
+    沒有 build_deck.py（人工製作的簡報）回空清單。"""
+    if not (src / "build_deck.py").exists():
         return []
     sys.path.insert(0, str(REPO / "scripts"))
-    from deck_layout import _dump_pptx
+    from deck_layout import deck_state
+    decks = [p for p in sorted(src.glob("*.pptx")) if not BACKUP.search(p.name) and not p.name.startswith("~$")]
+    if not decks:
+        return [("（無簡報檔）", "無法確認", "有 build_deck.py 但案件資料夾沒有簡報輸出")]
     out = []
-    for p in sorted(src.glob("*.pptx")):
-        if BACKUP.search(p.name) or p.name.startswith("~$"):
-            continue
-        fp = p.with_name(p.name + ".dump.txt")
-        if not fp.exists():
-            out.append((p.name, "無產出指紋（非由現行 build_deck.py 產出，或指紋遺失）"))
-            continue
+    for p in decks:
         try:
-            same = _dump_pptx(str(p)) == fp.read_text(encoding="utf-8")
-        except Exception as e:                       # 讀不了 pptx 一律當不可重產，寧嚴勿漏
-            out.append((p.name, f"指紋比對失敗：{e}")); continue
-        if not same:
-            out.append((p.name, "定稿已人工修改，與內容檔產出結果不同"))
+            st, why = deck_state(str(p))
+        except Exception as e:                       # 讀不了一律當無法確認，寧嚴勿漏
+            st, why = "無法確認", f"雜湊比對失敗：{e}"
+        out.append((p.name, st, why))
     return out
 
 
-def drift_note(drift: list) -> str:
-    lines = ["本案簡報定稿與 build_deck.py 已不同步，**不可用 build_deck.py 重產**，"
-             "否則會蓋掉人工修改。最終權威檔為 03_評估成果 內的簡報：", ""]
-    lines += [f"- {n}：{why}" for n, why in drift]
-    lines += ["", "若要沿用 build_deck.py，須先把定稿的人工修改逐頁回寫進內容檔，"
-              "並以新格式範本（skill parcel-briefing-deck/references/build_deck_範本.py）核對。"]
-    return "\n".join(lines) + "\n"
-
+def deck_note(states: list, dest_names: dict, label: str) -> str:
+    """寫進 NAS 的簡報重產狀態說明。dest_names：來源檔名 → NAS 實際檔名。"""
+    lines = [f"## {date.today():%Y-%m-%d} {label}", ""]
+    for n, st, why in states:
+        lines.append(f"- {dest_names.get(n, n)}：**{st}**——{why}")
+    if any(st == "已修改" for _, st, _ in states):
+        lines += ["", "上列「已修改」的簡報為最終權威檔，**不可用 build_deck.py 重產**，否則會蓋掉人工修改；"
+                  "要沿用內容檔，須先把定稿的修改逐頁回寫，並以新格式範本"
+                  "（skill parcel-briefing-deck/references/build_deck_範本.py）核對。"]
+    lines += ["", "「未偵測到變動」只代表簡報與產出時一致，未經重建比對，不等於已驗證可重產。", ""]
+    return "\n".join(lines)
 
 def md5(p: Path) -> str:
     h = hashlib.md5()
@@ -371,9 +370,10 @@ def main(argv=None) -> int:
     for a_, x, y in acts:
         if a_ == "舊版移05" or x.suffix.lower() == ".pptx":
             print(f"  {a_}：{x.name} → {y.relative_to(case)}")
-    drift = deck_drift(src)
-    for n, why in drift:
-        print(f"  ⚠ 簡報不可重產：{n}——{why}（歸檔時會寫入 build_deck_不可重產.txt）")
+    states = deck_states(src)
+    note_name = f"簡報重產狀態{("_" + a.sub) if a.sub else ""}.md"
+    for n, st, why in states:
+        print(f"  {"⚠" if st != "未偵測到變動" else "・"} 簡報 {n}：{st}——{why}（寫入 {note_name}）")
     if a.cmd == "plan":
         hits = same_subject(src)
         if hits:
@@ -385,6 +385,7 @@ def main(argv=None) -> int:
                   "舊案若無這些檔（早期人工歸檔），仍請以地名／業主名人工確認")
         return 0
     bad = 0
+    dest_names = {}
     for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:
         y.parent.mkdir(parents=True, exist_ok=True)
         if y.exists():
@@ -394,10 +395,13 @@ def main(argv=None) -> int:
             print("  ✖ MD5 不符", y); bad += 1; continue
         if a_ == "舊版移05":
             x.unlink()
-    if drift:
-        note = case / "00_案件索引" / "產線工作檔" / "build_deck_不可重產.txt"
+        elif x.suffix.lower() == ".pptx":
+            dest_names[x.name] = y.name
+    if states:   # 依方案分檔、只附加不覆寫，第二方案不會蓋掉第一方案的紀錄
+        note = case / "00_案件索引" / "產線工作檔" / note_name
         note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text(drift_note(drift), encoding="utf-8")
+        with open(note, "a", encoding="utf-8") as fh:
+            fh.write(deck_note(states, dest_names, f"本機 outputs\\{a.case}" + (f"（方案 {a.sub}）" if a.sub else "")))
     log = case / "00_案件索引" / "整理紀錄.md"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as fh:
@@ -408,8 +412,8 @@ def main(argv=None) -> int:
                  + (f"- qgz 與引用檔置於 `02_GIS工作\\{stat['_gis_sub']}\\`，維持相對配置，勿當重複檔刪除。\n"
                     if stat["_gis_sub"] else "- `02_GIS工作` 內 qgz 與其引用檔維持原相對配置，勿當重複檔刪除。\n")
                  + (f"- 案內較舊之同名成果 {stat['外層舊版移05']} 檔移至 `05_評估歷程`。\n" if stat["外層舊版移05"] else "")
-                 + (f"- ⚠ 簡報定稿已人工修改（{'、'.join(n for n, _ in drift)}），build_deck.py 不可重產，"
-                    "說明見 `00_案件索引\\產線工作檔\\build_deck_不可重產.txt`。\n" if drift else ""))
+                 + (f"- 簡報重產狀態：{'；'.join(f'{dest_names.get(n, n)} {st}' for n, st, _ in states)}，"
+                    f"說明見 `00_案件索引\\產線工作檔\\{note_name}`。\n" if states else ""))
     print(f"完成：MD5 不符 {bad}；本機資料夾未刪（確認後由使用者決定）")
     return 1 if bad else 0
 

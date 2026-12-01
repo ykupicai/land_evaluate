@@ -194,20 +194,100 @@ def load_rule_library(path: str = RULE_LIB_CSV) -> dict:
     try:
         with open(path, encoding="utf-8-sig", newline="") as fh:
             return {row["rule_id"]: {k: (row.get(k) or "").strip()
-                                     for k in ("法規", "現行版本", "條號", "核對狀態")}
+                                     for k in ("法規", "法規代碼", "現行版本", "條號", "核對狀態")}
                     for row in csv.DictReader(fh) if row.get("rule_id")}
     except OSError:
         return {}
 
 
-def rule_verification(rule_ids, lib: dict) -> list[dict]:
-    """規則編號清單 → 各條的法規、現行版本、條號與核對狀態（純函式，可單測）。
+def cache_version(path=None) -> str:
+    """規則庫快取版本：取 `.版本.txt`（sync_rule_library 寫入）的同步時間、MD5、規則數；讀不到回空字串。"""
+    p = path or os.path.join(os.path.dirname(str(RULE_LIB_CSV)), ".版本.txt")
+    try:
+        with io.open(p, encoding="utf-8") as fh:
+            kv = dict(ln.strip().split("：", 1) for ln in fh if "：" in ln)
+    except OSError:
+        return ""
+    parts = [f"同步 {kv['同步時間']}" if kv.get("同步時間") else "",
+             f"MD5 {kv['MD5']}" if kv.get("MD5") else "",
+             f"{kv['規則數']} 條" if kv.get("規則數") else ""]
+    return "／".join(x for x in parts if x)
+
+
+_ROC_DATE = re.compile(r"(?<!\d)(1\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})(?!\d)")
+_AD_DATE = re.compile(r"(20\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})")
+
+
+def source_trace(info: dict) -> dict:
+    """由規則庫欄位推出可追溯資訊（純函式）：
+    官方網址——只對全國法規資料庫 pcode（1 英文＋7 數字）產生，其他代碼（FL／GL 等）分屬內政部、
+    農業部、縣市法規系統，無法由代碼唯一決定，留空並以「官方來源」文字為準；
+    官方來源——核對狀態括號內的說明；核對日期——其中第一個西元日期，查無標「未載」；
+    文中版本日——第一個民國日期（通常是所依原文的版本，不當成核對日期）。
+    ⚠ 規則庫本身沒有結構化網址與核對日期欄（由共用 repo Ykupic_ontology 維護），這裡只是從文字擷取。"""
+    st = info.get("核對狀態", "")
+    code = info.get("法規代碼", "")
+    url = f"https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode={code}" if re.fullmatch(r"[A-Z]\d{7}", code) else ""
+    m = re.search(r"[（(](.+)[）)]", st)
+    # 核對日期只採西元日期：核對狀態裡的民國日期多半是所依原文的版本日（如「115.03.20 原文」），
+    # 不是核對動作的日期，不可混為一談，另列「文中版本日」
+    d = _AD_DATE.search(st)
+    date = f"{int(d[1]):04d}-{int(d[2]):02d}-{int(d[3]):02d}" if d else "未載"
+    r = _ROC_DATE.search(st)
+    roc = f"民國{int(r[1])}.{int(r[2]):02d}.{int(r[3]):02d}" if r else ""
+    return {"官方網址": url, "官方來源": (m[1] if m else "").strip()[:80], "核對日期": date, "文中版本日": roc}
+
+
+def rule_verification(rule_ids, lib: dict, version: str = "") -> list[dict]:
+    """規則編號清單 → 各條的法規、現行版本、條號、核對狀態與來源追溯（純函式，可單測）。
     規則庫查無的編號標「規則庫查無」，不靜默略過。"""
     out = []
     for rid in rule_ids or []:
         info = lib.get(rid)
-        out.append({"規則編號": rid, **info} if info else {"規則編號": rid, "核對狀態": "規則庫查無"})
+        out.append({"規則編號": rid, **info, **source_trace(info), "規則庫快取版本": version} if info
+                   else {"規則編號": rid, "核對狀態": "規則庫查無", "規則庫快取版本": version})
     return out
+
+
+def verification_report(results: list, lib: dict) -> list[str]:
+    """逐項寫入 r["法源核對"]，回傳 TXT 用的段落（JSON 與 TXT 用同一份資料）。
+
+    四類分開列（2026-12-01 Codex 複查：原本「規則庫查無」被當成有對應而漏報）：
+    規則庫快取讀不到／無規則編號／編號查無／核對狀態不是「已核對」。"""
+    ver = cache_version() if lib else ""
+    lines = ["== 法源核對（規則編號對回規則庫快取）==",
+             f"  規則庫快取版本：{ver or '未載（請跑 scripts/sync_rule_library.py）'}"]
+    if not lib:
+        lines.append(f"  ✖ 規則庫快取讀不到（{RULE_LIB_CSV}），本次全部項目法源核對狀態不明；"
+                     "請先跑 scripts/sync_rule_library.py")
+    no_id, not_found, unverified = [], [], []
+    for r in results:
+        if "規則編號" not in r:
+            continue
+        name = r.get("名稱", "?")
+        r["法源核對"] = rule_verification(r.get("規則編號") or [], lib, ver) if lib else \
+            [{"規則編號": x, "核對狀態": "規則庫快取讀不到"} for x in (r.get("規則編號") or [])]
+        if not r["法源核對"]:
+            no_id.append(name)
+            lines.append(f"  ・{name}：未填規則編號")
+            continue
+        for v in r["法源核對"]:
+            st = str(v.get("核對狀態") or "").strip()
+            if st in ("規則庫查無", "規則庫快取讀不到"):
+                not_found.append(f"{name}［{v['規則編號']}］")
+            elif not st.startswith("已核對"):
+                unverified.append(f"{name}［{v['規則編號']}］")
+            lines.append(f"  ・{name}［{v['規則編號']}］{v.get('現行版本', '') or ''}："
+                         f"{(st or '核對狀態空白')[:40]}"
+                         + (f"（核對日期 {v['核對日期']}）" if v.get("核對日期") else "")
+                         + (f" {v['官方網址']}" if v.get("官方網址") else ""))
+    if no_id:
+        lines.append(f"⚠ 法源核對：{len(no_id)} 項未填規則編號，法源版本與原文核對狀態不明，引用前須回官方原文確認")
+    if not_found:
+        lines.append(f"⚠ 法源核對：{len(not_found)} 個規則編號在規則庫查無：{not_found}")
+    if unverified:
+        lines.append(f"⚠ 法源核對：{len(unverified)} 個規則的核對狀態不是「已核對」：{unverified}")
+    return lines
 
 
 def contiguous_blocks(geom, tol: float = CONTIG_TOL_M) -> list[float]:
@@ -627,16 +707,7 @@ def main():
     # 法源版本與原文核對狀態（2026-12-01，Codex 檢視 P1）：由規則編號對回規則庫快取，
     # 不用整份清單的「法源查核日期」代表每一條都核對過。
     lib = load_rule_library()
-    unmapped = []
-    for r in results:
-        if "規則編號" not in r:
-            continue
-        r["法源核對"] = rule_verification(r.get("規則編號") or [], lib)
-        if not r["法源核對"]:
-            unmapped.append(r.get("名稱", "?"))
-    if unmapped:
-        log.append(f"⚠ 法源核對：{len(unmapped)} 項未對應規則庫，法源版本與原文核對狀態不明，"
-                   f"引用前須回官方原文確認：{unmapped}")
+    log.extend(verification_report(results, lib))
 
     # 總結
     bad = [r for r in results if r.get("判定") in ("╳",)]

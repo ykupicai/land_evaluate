@@ -103,39 +103,48 @@ def test_sub_plan_prefixes_non_gis_files(tmp_path):
     assert [y.name for _, _, y in acts] == ["臨時暫置6筆_001_權屬.png"]
 
 
-# ── 簡報定稿與內容檔脫鉤偵測（2026-12-01）──────────────────────────
+# ── 簡報重產狀態（2026-12-01，Codex 複查修正）──────────────────────────
 def _make_deck(case_dir):
     import deck_layout as D
+    (case_dir / "build_deck.py").write_text("# 內容檔\n", encoding="utf-8")
     D.init(str(case_dir), "評估簡報.pptx")
     D.tb(D.new(), 0, 0, D.Inches(5), D.Inches(1), "封面")
     D.save()
-    (case_dir / "build_deck.py").write_text("# 內容檔\n", encoding="utf-8")
     return case_dir / "評估簡報.pptx"
 
 
-def test_deck_drift_clean_deck_is_reproducible(tmp_path):
+def test_states_untouched_is_not_claimed_reproducible(tmp_path):
     _make_deck(tmp_path)
-    assert A.deck_drift(tmp_path) == []
+    st = A.deck_states(tmp_path)
+    assert st == [("評估簡報.pptx", "未偵測到變動", st[0][2])]
+    note = A.deck_note(st, {}, "測試")
+    assert "不等於已驗證可重產" in note and "不可用 build_deck.py 重產" not in note
 
 
-def test_deck_drift_detects_manual_edit(tmp_path):
-    """錯法鎖：左鎮案定稿是人工修改版，內容檔已落後，歸檔不可宣稱可重產。"""
+def test_states_detect_font_size_change(tmp_path):
+    """錯法鎖：舊指紋改字級／高度抓不到。"""
     from pptx import Presentation
+    from pptx.util import Pt
     p = _make_deck(tmp_path)
-    prs = Presentation(p); prs.slides[0].shapes[0].text = "人工修改"; prs.save(p)
-    drift = A.deck_drift(tmp_path)
-    assert drift and drift[0][0] == "評估簡報.pptx" and "人工修改" in drift[0][1]
-    assert "不可用 build_deck.py 重產" in A.drift_note(drift)
+    prs = Presentation(p)
+    prs.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].font.size = Pt(40)
+    prs.save(p)
+    st = A.deck_states(tmp_path)
+    assert st[0][1] == "已修改"
+    assert "不可用 build_deck.py 重產" in A.deck_note(st, {"評估簡報.pptx": "評估簡報_2.pptx"}, "測試")
+    assert "評估簡報_2.pptx" in A.deck_note(st, {"評估簡報.pptx": "評估簡報_2.pptx"}, "測試")
 
 
-def test_deck_drift_missing_fingerprint_and_backups_ignored(tmp_path):
-    p = _make_deck(tmp_path)
-    (tmp_path / (p.name + ".dump.txt")).unlink()
-    (tmp_path / "評估簡報_備份.pptx").write_bytes(p.read_bytes())
-    drift = A.deck_drift(tmp_path)
-    assert [n for n, _ in drift] == ["評估簡報.pptx"]          # 備份檔不列
+def test_states_unknown_cases(tmp_path):
+    (tmp_path / "build_deck.py").write_text("# x\n", encoding="utf-8")
+    assert A.deck_states(tmp_path)[0][1] == "無法確認"                 # 有腳本沒簡報
+    from pptx import Presentation
+    Presentation().save(tmp_path / "舊案.pptx")
+    (tmp_path / "舊案_備份.pptx").write_bytes((tmp_path / "舊案.pptx").read_bytes())
+    st = A.deck_states(tmp_path)
+    assert [(n, s) for n, s, _ in st] == [("舊案.pptx", "無法確認")]     # 無紀錄、備份不列
 
 
-def test_deck_drift_no_deck_script(tmp_path):
+def test_states_no_deck_script(tmp_path):
     (tmp_path / "x.pptx").write_bytes(b"")
-    assert A.deck_drift(tmp_path) == []
+    assert A.deck_states(tmp_path) == []

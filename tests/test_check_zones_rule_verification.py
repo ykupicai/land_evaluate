@@ -12,8 +12,23 @@ def test_rule_verification_maps_version_and_status():
                             "條號": "§19②", "核對狀態": "已核對(官方原文)"}}
     out = cz.rule_verification(["TNN-CDW-19-2", "XXX-999"], lib)
     assert out[0]["現行版本"] == "112.10.19" and out[0]["核對狀態"].startswith("已核對")
-    assert out[1] == {"規則編號": "XXX-999", "核對狀態": "規則庫查無"}   # 查無不靜默略過
+    assert out[1] == {"規則編號": "XXX-999", "核對狀態": "規則庫查無", "規則庫快取版本": ""}   # 查無不靜默略過
     assert cz.rule_verification([], lib) == []
+
+
+def test_source_trace_url_date_and_cache_version(tmp_path):
+    # 全國法規資料庫 pcode 才產網址；FL／GL 等代碼分屬不同系統，不臆造網址
+    t = cz.source_trace({"法規代碼": "J0030153", "核對狀態": "已核對(全國法規資料庫 J0030153 原文 115.03.20)"})
+    assert t["官方網址"].endswith("pcode=J0030153")
+    assert t["核對日期"] == "未載" and t["文中版本日"] == "民國115.03.20"   # 原文版本日不當核對日期
+    assert t["官方來源"].startswith("全國法規資料庫")
+    t = cz.source_trace({"法規代碼": "FL014304", "核對狀態": "已核對(全國法規資料庫全文，2026-11-20 TN 逐字)"})
+    assert t["官方網址"] == "" and t["核對日期"] == "2026-11-20"
+    assert cz.source_trace({"法規代碼": "GL000316", "核對狀態": "已核對(全國法規資料庫逐條抄錄)"})["核對日期"] == "未載"
+    v = tmp_path / ".版本.txt"
+    v.write_text("來源：X\nMD5：abc\n規則數：397\n同步時間：2026-12-01 10:43\n", encoding="utf-8")
+    assert cz.cache_version(str(v)) == "同步 2026-12-01 10:43／MD5 abc／397 條"
+    assert cz.cache_version(str(tmp_path / "none.txt")) == ""
 
 
 def test_real_cache_has_status_for_checklist_rule():
@@ -26,3 +41,23 @@ def test_real_cache_has_status_for_checklist_rule():
 
 def test_missing_library_file_returns_empty(tmp_path):
     assert cz.load_rule_library(str(tmp_path / "none.csv")) == {}
+
+
+def test_verification_report_flags_not_found_and_unverified():
+    """錯法鎖（Codex 複查）：「規則庫查無」回非空 list，原本 if not 判斷會漏報。"""
+    lib = {"A-1": {"法規": "甲", "現行版本": "115.1.1", "條號": "§1", "核對狀態": "已核對(官方)"},
+           "B-2": {"法規": "乙", "現行版本": "", "條號": "§2", "核對狀態": "待補"}}
+    res = [{"名稱": "甲項", "規則編號": ["A-1"]}, {"名稱": "乙項", "規則編號": ["B-2"]},
+           {"名稱": "丙項", "規則編號": ["Z-9"]}, {"名稱": "丁項", "規則編號": []}]
+    txt = "\n".join(cz.verification_report(res, lib))
+    assert "1 個規則編號在規則庫查無" in txt and "丙項［Z-9］" in txt
+    assert "核對狀態不是「已核對」" in txt and "乙項［B-2］" in txt
+    assert "1 項未填規則編號" in txt
+    assert "甲項［A-1］115.1.1：已核對" in txt                      # TXT 也帶逐項狀態
+    assert res[0]["法源核對"][0]["核對狀態"].startswith("已核對")     # JSON 同一份資料
+
+
+def test_verification_report_missing_cache():
+    res = [{"名稱": "甲項", "規則編號": ["A-1"]}]
+    txt = "\n".join(cz.verification_report(res, {}))
+    assert "規則庫快取讀不到" in txt and "查無" in txt
