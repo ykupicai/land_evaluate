@@ -52,3 +52,42 @@ def test_missing_field_does_not_skip():
     site = _site(["一般農業區"] * 2, ["農牧用地"] * 2).drop(columns=["使分"])
     r = _run({"類型": "note", "名稱": "x", "級別": "△", "適用條件": {"使分含": "特定農業區"}}, site)
     assert r["判定"] == "△"        # 無法判定時照常檢核，不可判不適用
+
+
+TRIG = {
+    "WRA-002": {"組合": "全部", "條件": [{"面積_公頃": "1", "門檻方向": "達", "開發樣態": ["21類"]}],
+                "須人工判斷": "是否屬開發樣態"},
+    "WRA-002-1": {"組合": "全部", "條件": [{"地區": "都市計畫區", "面積_公頃": "0.2", "門檻方向": "達"}]},
+}
+
+
+def _run_trig(item, site, monkeypatch):
+    monkeypatch.setattr(cz, "load_triggers", lambda path=None: TRIG)
+    return _run(item, site)
+
+
+def test_rule_triggers_any_rule(monkeypatch):
+    item = {"類型": "note", "名稱": "出流", "級別": "△", "規則編號": ["WRA-002", "WRA-002-1"]}
+    small = _site(["一般農業區"] * 2, ["農牧用地"] * 2)
+    assert _run_trig(item, small, monkeypatch)["判定"] == "不適用"
+    urban = _site([None, None], [None, None])          # 0.72 公頃、使分空白 → WRA-002-1 成立
+    r = _run_trig(item, urban, monkeypatch)
+    assert r["判定"] == "△" and r["適用依據"].startswith("WRA-002-1")
+
+
+def test_rule_manual_judgment_becomes_confirm(monkeypatch):
+    item = {"類型": "note", "名稱": "出流", "級別": "△", "規則編號": ["WRA-002"]}
+    big = _site(["一般農業區"] * 2, ["農牧用地"] * 2, size=110)    # 2.42 公頃
+    r = _run_trig(item, big, monkeypatch)
+    assert r["判定"].startswith("須人工確認") and r["原判定"] == "△"
+
+
+def test_rule_without_structure_unchanged(monkeypatch):
+    item = {"類型": "note", "名稱": "x", "級別": "△", "規則編號": ["WRA-002", "ZZ-1"]}
+    assert _run_trig(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2), monkeypatch)["判定"] == "△"
+
+
+def test_yaml_condition_overrides_rule(monkeypatch):
+    item = {"類型": "note", "名稱": "出流", "級別": "△", "規則編號": ["WRA-002"],
+            "適用條件": {"面積達_公頃": 0.1}}
+    assert _run_trig(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2), monkeypatch)["判定"] == "△"

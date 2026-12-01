@@ -24,7 +24,9 @@ YAML 項目類型：
   osm_distance OSM Overpass 單類別距離查詢（目前僅「營區」）。判定恆為須函詢，
                OSM 結果只附參考距離，不可取代官方確認（見 osm_sensitive_poi.py）
 
-任一類型可加「適用條件」（見 applicability()）：條件不成立 → 判「不適用」，不計入 △／╳。
+適用與否（見 applicability()）：清單 YAML 有「適用條件」用它，否則依「規則編號」讀規則庫的
+觸發條件結構（config/規則庫快取/觸發條件結構.json，sync_rule_library.py 同步）。條件不成立 →
+判「不適用」，不計入 △／╳；規則庫標「須人工判斷」者，觸及時改判須人工確認。
 
 引擎內建的教訓（皆本專案實錯）：
   ・逐圖層印**檔案日期**，逾「陳舊警告_年」（預設 3 年）即警告
@@ -403,77 +405,185 @@ def _field(gdf, cands):
     return next((f for f in cands if f in gdf.columns), None)
 
 
+SLOPE_LAYER = r"環境敏感相關\第二級\2-06 山坡地 (1060531update)\BOUNDARY.shp"
+CONSOLIDATION_LAYER = r"農地重劃區\20230505農地重劃區.shp"
+TRIGGER_JSON = os.path.join(REPO, "config", "規則庫快取", "觸發條件結構.json")
+
+
+def _blank(s):
+    return s.isna() | s.astype(str).str.strip().isin(["", "None", "nan"])
+
+
+def _layer_hit(decl, sub, county, item, log):
+    """圖層與宗地是否相交 → True／False／None（缺檔或讀取失敗）。"""
+    paths = _resolve_paths({"圖層": decl}, county)
+    if not paths:
+        return None
+    su_sub = sub.geometry.union_all()
+    hit = False
+    for p in paths:
+        g = _load_layer(p, item, log)
+        if g is None:
+            return None
+        if len(g) and bool(g.geometry.intersects(su_sub).any()):
+            hit = True
+    return hit
+
+
 def _cond_ok(cond: dict, site_gdf, tot, county, item, log):
-    """單組適用條件 → (成立 True／不成立 False／無法判定 None, 說明, 符合的宗地)。"""
+    """單組適用條件（各鍵全部成立）→ (成立 True／不成立 False／無法判定 None, 說明, 符合的宗地)。"""
     from shp_trust_utils import F_ZONE, F_LTYPE
     sub = site_gdf
     why = []
-    if "面積達_公頃" in cond:
-        th = float(cond["面積達_公頃"])
-        if tot / 10000 < th:
-            return False, f"基地 {tot/10000:.4f} 公頃未達 {th} 公頃", sub
-        why.append(f"面積達 {th} 公頃")
+    ha = tot / 10000
+    for key, cmp_, word in (("面積達_公頃", lambda h, t: h >= t, "達"),
+                            ("面積逾_公頃", lambda h, t: h > t, "逾"),
+                            ("面積未達_公頃", lambda h, t: h < t, "未達")):
+        if key in cond:
+            th = float(cond[key])
+            if not cmp_(ha, th):
+                return False, f"基地 {ha:.4f} 公頃，不符「{word} {th} 公頃」", sub
+            why.append(f"面積{word} {th} 公頃")
+    if cond.get("使分非空白") or cond.get("使分空白"):
+        fld = _field(sub, F_ZONE)
+        if fld is None:
+            return None, "基地無使分欄", sub
+        b = _blank(sub[fld])
+        if cond.get("使分空白"):
+            if not b.any():
+                return False, "基地使分皆有值（非都市土地）", sub
+            sub = sub[b]
+            why.append("使分空白（都市土地或未登錄地）")
+        else:
+            if b.all():
+                return False, "基地使分皆空白（非屬非都市土地）", sub
+            sub = sub[~b]
+            why.append("非都市土地")
     for key, cands in (("使分含", F_ZONE), ("使類含", F_LTYPE)):
         if key in cond:
             fld = _field(sub, cands)
             if fld is None:
                 return None, f"基地無 {key[:2]} 欄", sub
-            sub = sub[sub[fld].astype(str).str.contains(str(cond[key]), na=False)]
+            vals = cond[key] if isinstance(cond[key], list) else [cond[key]]
+            m = sub[fld].astype(str).apply(lambda s: any(str(v) in s for v in vals))
+            sub = sub[m]
             if not len(sub):
-                return False, f"基地無{key[:2]}屬「{cond[key]}」者", sub
-            why.append(f"{key[:2]}含{cond[key]}")
-    if cond.get("使分空白"):
-        fld = _field(sub, F_ZONE)
-        if fld is None:
-            return None, "基地無使分欄", sub
-        blank = sub[sub[fld].isna() | sub[fld].astype(str).str.strip().isin(["", "None", "nan"])]
-        if not len(blank):
-            return False, "基地使分皆有值（非都市土地）", sub
-        sub = blank
-        why.append("使分空白（都市土地或未登錄地）")
-    if "山坡地" in cond:
-        paths = _resolve_paths({"圖層": cond.get("山坡地圖層") or item.get("山坡地圖層") or []}, county)
-        if not paths:
-            return None, "山坡地圖層缺檔，無法判定", sub
-        hit = False
-        su_sub = sub.geometry.union_all()
-        for p in paths:
-            g = _load_layer(p, item, log)
-            if g is None:
-                return None, "山坡地圖層讀取失敗，無法判定", sub
-            if len(g) and bool(g.geometry.intersects(su_sub).any()):
-                hit = True
-        if hit != bool(cond["山坡地"]):
-            return False, "基地非山坡地" if cond["山坡地"] else "基地位於山坡地", sub
-        why.append("位於山坡地" if cond["山坡地"] else "非山坡地")
+                return False, f"基地無{key[:2]}屬「{'／'.join(map(str, vals))}」者", sub
+            why.append(f"{key[:2]}含{'／'.join(map(str, vals))}")
+    for key, decl, yes, no in (("山坡地", cond.get("山坡地圖層") or item.get("山坡地圖層") or SLOPE_LAYER,
+                               "位於山坡地", "基地非山坡地"),
+                              ("農地重劃", CONSOLIDATION_LAYER, "位於農地重劃區", "基地未位於農地重劃區")):
+        if key in cond:
+            hit = _layer_hit(decl, sub, county, item, log)
+            if hit is None:
+                return None, f"{key}圖層缺檔或讀取失敗，無法判定", sub
+            if hit != bool(cond[key]):
+                return False, no if cond[key] else yes, sub
+            why.append(yes if cond[key] else no.replace("基地", ""))
     return True, "、".join(why), sub
 
 
-def applicability(item, site_gdf, tot, county, log):
-    """YAML「適用條件」（2026-12-01 使用者裁示：不適用的項目不可計成 △）。
+def load_triggers(path: str = TRIGGER_JSON) -> dict:
+    """讀知識庫的觸發條件結構（2026-12-01 上線）→ {rule_id: 觸發條件_結構}。讀不到回空 dict。"""
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {r["rule_id"]: r["觸發條件_結構"] for r in data.get("rules", [])
+            if r.get("status", "active") == "active" and r.get("觸發條件_結構")}
 
-    可寫一組條件（全部成立才適用）或多組條件的清單（任一組成立即適用）。
-    鍵：面積達_公頃、使分含、使類含、使分空白、山坡地（true/false，圖層用「山坡地圖層」）。
-    回 (狀態, 說明, 符合的宗地)：狀態 True 適用／False 不適用／None 無法判定（照常檢核）。
+
+def _rule_cond(c: dict) -> tuple[dict, list]:
+    """規則庫條件（trigger_structure 一組）→ (本引擎條件鍵, 程式判不了的鍵)。"""
+    out, manual = {}, []
+    if "面積_公頃" in c:
+        out[{"達": "面積達_公頃", "逾": "面積逾_公頃", "未達": "面積未達_公頃"}[c.get("門檻方向", "達")]] = c["面積_公頃"]
+    reg = c.get("地區")
+    if reg == "非都市":
+        out["使分非空白"] = True
+    elif reg == "都市計畫區":
+        out["使分空白"] = True          # 空白也可能是未登錄地 → 保守視為可能位於都市計畫區
+    if c.get("使用分區"):
+        out["使分含"] = c["使用分區"]
+    if c.get("使用地"):
+        out["使類含"] = c["使用地"]
+    for k in ("山坡地", "農地重劃"):
+        if k in c:
+            out[k] = str(c[k]) == "是"
+    for k in ("開發樣態", "山坡地可利用限度"):
+        if c.get(k):
+            manual.append(k)
+    return out, manual
+
+
+def rule_groups(rule_ids, triggers: dict):
+    """清單項目的規則編號 → 條件組清單 [(rule_id, 條件, 須人工判斷說明)]（任一組成立即適用）；
+    任一規則沒有結構 → None（不套用，照舊檢核）。
+
+    同一項目引多條規則時視為「任一規則觸發即適用」（例：出流管制 WRA-002 或 WRA-002-1）；
+    須人工判斷只跟著該條規則，不擴及同項目的其他規則。
+    """
+    if not rule_ids or any(r not in triggers for r in rule_ids):
+        return None
+    groups = []
+    for rid in rule_ids:
+        st = triggers[rid]
+        conds = [_rule_cond(c) for c in st.get("條件", [])]
+        if st.get("組合", "全部") == "全部":
+            merged, man = {}, []
+            for o, m in conds:
+                merged.update(o)
+                man += m
+            conds = [(merged, man)]
+        for o, man in conds:
+            note = st.get("須人工判斷") or (f"{'、'.join(man)}須人工判斷" if man else "")
+            groups.append((rid, o, f"{rid}：{note}" if note else ""))
+    return groups
+
+
+def applicability(item, site_gdf, tot, county, log, triggers=None):
+    """適用條件（2026-12-01 使用者裁示：不適用的項目不可計成 △）。
+
+    來源優先序：①清單 YAML「適用條件」（個別清單的特殊情況）②規則庫觸發條件結構（依規則編號）。
+    YAML：一組條件或多組條件清單（任一組成立即適用），鍵：面積達／逾／未達_公頃、使分含、使類含、
+    使分空白、使分非空白、山坡地、農地重劃。
+    回 (狀態, 說明, 符合的宗地, 須人工判斷)：狀態 True 適用／False 不適用／None 無法判定（照常檢核）。
+    規則庫的「須人工判斷」或程式判不了的鍵（開發樣態等）→ 條件成立也只能判須人工確認（規格）。
     """
     conds = item.get("適用條件")
-    if not conds:
-        return True, "", site_gdf
-    groups = conds if isinstance(conds, list) else [conds]
+    if conds:
+        groups = [("", c, "") for c in (conds if isinstance(conds, list) else [conds])]
+    else:
+        triggers = load_triggers() if triggers is None else triggers
+        groups = rule_groups(normalize_rule_ids(item.get("規則編號")), triggers)
+        if not groups:
+            return True, "", site_gdf, ""
     reasons, unknown = [], False
-    for c in groups:
+    for rid, c, man in groups:
         st, why, sub = _cond_ok(c, site_gdf, tot, county, item, log)
+        tag = f"{rid}：" if rid else ""
         if st:
-            return True, why, sub
+            return True, tag + (why or "條件成立"), sub, man
         if st is None:
             unknown = True
-        reasons.append(why)
+        reasons.append(tag + why)
     if unknown:
-        return None, "；".join(reasons), site_gdf
-    return False, "；".join(reasons), site_gdf
+        return None, "；".join(reasons), site_gdf, ""
+    return False, "；".join(reasons), site_gdf, ""
 
 
 def run_item(item, site_gdf, su, tot, sites, county, log, results):
+    """檢核一項；適用條件成立但規則庫標「須人工判斷」者，觸及時改判須人工確認（trigger_structure 規格）。"""
+    n0 = len(results)
+    _run_item(item, site_gdf, su, tot, sites, county, log, results)
+    for r in results[n0:]:
+        if r.get("須人工判斷") and r.get("判定") in ("╳", "△"):
+            r["原判定"] = r["判定"]
+            r["判定"] = "須人工確認（規則庫：須人工判斷）"
+            log.append(f"    → {r['名稱']}：適用條件成立，{r['須人工判斷']} → 須人工確認")
+
+
+def _run_item(item, site_gdf, su, tot, sites, county, log, results):
     typ = item["類型"]
     name = item.get("名稱", item.get("id", "?"))
     ref = item.get("條號", "")
@@ -496,7 +606,7 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
 
     # ★ 適用條件（2026-12-01 安定管寮段重跑：0.38 公頃一般農業區平地，2 公頃門檻、特農區重劃、
     #   宜林地、出流管制 1 公頃四項仍被計成 △）。不成立 → 判「不適用」，不計入 △。
-    st, why, sub = applicability(item, site_gdf, tot, county, log)
+    st, why, sub, manual = applicability(item, site_gdf, tot, county, log)
     if st is False:
         log.append(f"  － {name}（{ref}）：不適用（{why}）")
         rec["判定"] = "不適用"
@@ -505,14 +615,15 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
         return
     if st is None:
         log.append(f"    ⚠ {name}：適用條件無法判定（{why}），照常檢核")
-    elif item.get("適用條件"):
+    elif why:
         rec["適用依據"] = why
+        if manual:
+            rec["須人工判斷"] = manual
         if len(sub) < len(site_gdf):      # 只有部分宗地符合（如特定農業區農牧用地）→ 只檢核這些
             log.append(f"    {name}：僅 {len(sub)}／{len(site_gdf)} 筆符合適用條件（{why}），以這幾筆檢核")
             site_gdf, su = sub, sub.geometry.union_all()
             tot = float(su.area)
             rec["適用地號"] = sorted(sub["地號"].astype(str)) if "地號" in sub.columns else []
-
     # ★ 2026-08-06 修：note 型（純敘述提醒，無圖資可套疊，判斷已寫在備註裡）先前
     #   不是文件列的 7 種類型之一，YAML 卻有 4 項在用（社福設施.yaml），
     #   之前會落到最後 overlay/distance 的通用分支、印成「找不到圖層檔案」——

@@ -26,6 +26,8 @@ SRC = (r"Z:\8. AI協作\知識庫\衍古\03_案件經驗知識層\70_法規索�
        r"\法令檢核規則庫\法令檢核規則庫.csv")
 CACHE_DIR = os.path.join(ROOT, "config", "規則庫快取")
 CACHE = os.path.join(CACHE_DIR, "法令檢核規則庫.csv")
+TRIGGER_NAME = "觸發條件結構.json"
+TRIGGER_CACHE = os.path.join(CACHE_DIR, TRIGGER_NAME)
 RULE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-(?=[A-Z0-9-]*\d)[A-Z0-9]+(-[A-Z0-9]+)*$")  # 第一個連字號後須含數字（與知識庫盤點一致）
 
 
@@ -58,6 +60,15 @@ def main():
                 "維護者：共用 repo Ykupic_ontology（經衍古知識庫同步；本專案唯讀，"
                 "要新增或修改規則請回訊知識庫工作階段，不要改這份快取）\n")
     print(f"✔ 已更新快取：{len(ids)} 條（來源 {mtime}）→ {CACHE}")
+    # 觸發條件結構（2026-12-01 起知識庫提供；規格見共用 repo rules/_fields.yaml 的 trigger_structure）
+    tsrc = os.path.join(os.path.dirname(a.src), TRIGGER_NAME)
+    if os.path.exists(tsrc):
+        import json
+        n = len(json.load(open(tsrc, encoding="utf-8")).get("rules", []))
+        shutil.copy2(tsrc, TRIGGER_CACHE)
+        print(f"✔ 已更新觸發條件結構：{n} 條 → {TRIGGER_CACHE}")
+    else:
+        print(f"⚠ 知識庫尚無 {TRIGGER_NAME}，保留既有快取")
     return 0
 
 
