@@ -108,6 +108,10 @@ skills 資料夾的 GitHub repo `ykupicai/land_evaluate_skills` **只放本專�
 ③ 批次出圖 七主題(scripts/make_maps.py --layout maxmap；含權屬圖，都市案自動 6 張；局部重出(--themes 子集／--cases／--exclude／--basic)在主 qgz 已存在時改寫 _局部.qgz，--force-qgz 才覆寫)
 ③c 環敏套疊圖(scripts/make_env_map.py)   ③b 存 QGZ(簡報前必做)
 ④ 簡報(parcel-briefing-deck；deck_layout.py 版面引擎，頁數依案情，近期案為 11~12 頁)
+     ★動手前一律重新叫用 skill parcel-briefing-deck（不可憑先前讀過的舊版內容）；內容檔從
+     skill 的 references/build_deck_範本.py 複製，不可拿舊案 build_deck.py 當範本
+     （2026-12-01 定案；左鎮案照抄 08-06 七股案而沿用已廢除的總表格式）。
+     版面檢查以 PowerPoint 匯出為準（LibreOffice 會漏掉框線、列高等差異）。
 ```
 
 **版面規範權威（2026-08-19 定案）**：簡報與出圖版面以兩份 YAML 為準，改版面＝改引擎一次、全案重跑生效，

@@ -51,6 +51,55 @@ def test_picture_success_resets_missing_state_and_protects_manual_edits(tmp_path
         deck.init(str(tmp_path), 'test.pptx')
 
 
+# ── 總表新格式（2026-12-01：引擎與 skill 2026-08-07 定案同步）────────────
+def test_summary_legacy_doubt_row_param_is_rejected(tmp_path):
+    deck.init(str(tmp_path), 'old.pptx')
+    with pytest.raises(SystemExit, match='執行疑義'):
+        deck.sum_page(8, '總表', [deck.SUM_HDR_1SITE, ['a', 'b', 'c', 'd', '○']], doubt_row=1)
+
+
+@pytest.mark.parametrize('rows', [
+    [['評估事項', '相關法規', '法規要求', '基地情形', '翻轉條件／須辦事項', '判定'],
+     ['面積', '§1', '要求', '情形', '出路', '○']],                          # 舊六欄表頭
+    [deck.SUM_HDR_1SITE, ['執行疑義', '整案結論…', '', '', '╳']],           # 舊執行疑義列
+])
+def test_summary_legacy_format_blocks_save(tmp_path, rows):
+    """錯法鎖：照抄 08-07 前舊案範本產出的總表，存檔前一律擋下（左鎮案實錯）。"""
+    deck.init(str(tmp_path), 'legacy.pptx')
+    deck.sum_page(8, '總表', rows)
+    with pytest.raises(SystemExit, match='舊格式'):
+        deck.save()
+    assert not (tmp_path / 'legacy.pptx').exists()
+
+
+def test_summary_five_columns_merge_and_footer_conclusion(tmp_path):
+    deck.init(str(tmp_path), 'new.pptx')
+    rows = [deck.SUM_HDR_1SITE,
+            ['禁止設置地區', '自治條例§19①', '不得設置於活動斷層…', '涉山崩與地滑', '╳'],
+            ['', '自治條例§19②', '不得設置於水庫集水區…', '', ''],
+            ['聯絡道路', '自治條例§18①2', '連接已開闢寬8公尺以上…', '臨台20線', '○']]
+    deck.sum_page(8, '總表', rows, colw=deck.SUM_COLW_1SITE, merge=[(1, 2)],
+                  conclusion=['全區位於水庫集水區，不具可行性。', '建議另覓基地。'])
+    deck.save()
+    slide = Presentation(tmp_path / 'new.pptx').slides[0]
+    tbl = next(sh for sh in slide.shapes if sh.has_table).table
+    assert len(tbl.columns) == 5
+    assert [c.text for c in tbl.rows[0].cells] == deck.SUM_HDR_1SITE
+    for ci in (0, 3, 4):                       # 評估事項、基地情形、判定跨列合併
+        assert tbl.cell(1, ci).is_merge_origin and tbl.cell(2, ci).is_spanned
+    for ci in (1, 2):                          # 相關法規、法規要求逐列
+        assert not tbl.cell(2, ci).is_spanned
+    texts = [sh.text_frame.text for sh in slide.shapes if sh.has_text_frame]
+    assert any('全區位於水庫集水區' in t and '建議另覓基地' in t for t in texts)
+    assert all('－ 非此法規' not in t for t in texts)
+
+
+def test_summary_bad_merge_range_rejected(tmp_path):
+    deck.init(str(tmp_path), 'merge.pptx')
+    with pytest.raises(SystemExit, match='merge 範圍'):
+        deck.sum_page(8, '總表', [deck.SUM_HDR_1SITE, ['a', 'b', 'c', 'd', '○']], merge=[(0, 1)])
+
+
 # ── 章節字自動編號與檢查（2026-11-30）────────────────────────
 def _chapters_on_disk(path):
     """讀回每頁左上角章節字（頁首第一個文字框且字在 NUMERALS 內）。"""

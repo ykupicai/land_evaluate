@@ -17,12 +17,16 @@
     bullets(s, COL_L, Inches(2.72), COL_W, ["…", "…"])
     table(s, COL_L, Inches(4.79), TBL_W, rows, col_w=[...], size=TBL_SZ)
     pic(s, "001_<案>_區位圖.png", PIC_L, PIC_T, PIC_W)
-    sum_page(10, "法令檢核總表（一）", rows7欄)
+    sum_page(10, "法令檢核總表", [SUM_HDR_1SITE, …], colw=SUM_COLW_1SITE,
+             merge=[(2, 3)], conclusion=["…", "…"])
     save()
+  完整範本：skill parcel-briefing-deck/references/build_deck_範本.py
+  （★不要拿舊案的 build_deck.py 當範本——2026-08-07 前的案子是舊總表格式，save() 會擋下）
 
 已固化的規則（對應 skill 條號）：
   13 條列用 PowerPoint 項目符號功能（buFont/buChar＋懸掛縮排），非打字「・」
-  17 總表 7 欄（S001/S002 拆欄）、12pt、列高自動
+  17 總表：單一案場五欄（評估事項｜相關法規｜法規要求｜基地情形｜判定）、多案場情形與判定逐案場展開；
+     同一評估事項多條法規分列跨列合併；整案結論放頁尾文字方塊；「翻轉條件」欄與「執行疑義」列已廢除（save() 攔檢）
   28 交付字串不得含 markdown 標記（save() 會攔檢）
   版式：大圖 L4.93 W8.20／窄左欄 W4.24 12pt／表格 W3.97 10pt／
         總表 L0.27 W12.78 12pt、圖例置標題右側
@@ -73,17 +77,22 @@ COL_L, COL_W = Inches(0.12), Inches(4.00)
 TBL_W = Inches(3.90)
 TBL_SZ = 10
 
-LEGEND = "○ 具可行性　　△ 需經後續作業／審議認定　　╳ 不具可行性　　－ 非此法規之項目"
+# 圖例只留 ○△╳（2026-08-07 兩案人工修正版定案）；非判定項在判定欄填「--」。
+LEGEND = "○ 具可行性　　△ 需經後續作業／審議認定　　╳ 不具可行性"
 # 總表版式（2026-07-29 使用者手改值：加寬、12pt、圖例移標題右側）
 SUM_L, SUM_W, SUM_T = Inches(0.27), Inches(12.78), Inches(1.20)
 SUM_COLW = [1.00, 1.71, 3.01, 2.90, 2.90, 0.62, 0.62]
 SUM_SZ = 12
 SUM_HDR = ["評估事項", "相關法規", "法規要求", "S001 基地情形", "S002 基地情形",
            "S001", "S002"]
-# 單一案場案件用（2026-07-30 安定六塊寮段案新增）：S002 欄留空浪費 2.9 吋，
-# 改把情形欄加寬並多一欄「翻轉條件／須辦事項」——╳ 必須寫出翻轉條件（規則30）
-SUM_COLW_1SITE = [1.10, 1.75, 3.40, 3.95, 1.96, 0.62]
-SUM_HDR_1SITE = ["評估事項", "相關法規", "法規要求", "基地情形", "翻轉條件／須辦事項", "判定"]
+# 單一案場案件用：五欄（2026-08-07 定案，2026-12-01 引擎同步）。
+# 「翻轉條件／須辦事項」欄已廢除，事實與出路一格寫完放進「基地情形」。
+SUM_COLW_1SITE = [1.10, 1.75, 4.40, 4.90, 0.62]
+SUM_HDR_1SITE = ["評估事項", "相關法規", "法規要求", "基地情形", "判定"]
+# 已廢除的舊格式字樣：出現在總表即擋下存檔（2026-12-01，左鎮案照抄舊案範本實錯）
+_LEGACY_SUM_MARKERS = ("翻轉條件", "執行疑義")
+# 頁尾結論文字方塊位置（表格外、頁面底部）
+SUM_CONC_T, SUM_CONC_H = Inches(6.55), Inches(0.85)
 
 # ── 模組狀態（init() 設定）─────────────────────────────
 _prs = None
@@ -386,11 +395,13 @@ def table(slide, l, t, w, rows, col_w=None, size=11, header_row=True, ncol=None,
                     r.font.bold = (header_row and ri == 0)
                     r.font.color.rgb = BLACK
             tcPr = c._tc.get_or_add_tcPr()
-            for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+            # ★框線元素必須排在儲存格底色（solidFill）之前（OOXML a:tcPr 子元素順序）。
+            #   原本 append 在後，LibreOffice 照畫、PowerPoint 整張表不畫框線（2026-12-01 實見）。
+            for i, tag in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
                 el = tcPr.makeelement(qn(tag), {"w": "9525", "cap": "flat"})
                 fill = el.makeelement(qn("a:solidFill"), {})
                 clr = fill.makeelement(qn("a:srgbClr"), {"val": BORDER})
-                fill.append(clr); el.append(fill); tcPr.append(el)
+                fill.append(clr); el.append(fill); tcPr.insert(i, el)
     return gf
 
 
@@ -413,14 +424,23 @@ def pic(slide, name, l, t, w):
     slide.shapes.add_picture(p, l, t, width=w, height=Emu(int(w * ratio)))
 
 
-def sum_page(page, sub, rows, doubt_row=None, top=None, colw=None, doubt_to=None,
-             chapter=None, size=None):
-    """綜合說明總表頁（預設 7 欄 S001/S002 拆欄、12pt、圖例置標題右側）。
-    doubt_row：執行疑義列索引——合併法規～情形數欄、分項走項目符號。
-    colw：自訂欄寬（欄數由 rows[0] 長度決定）。單一案場案件用 SUM_COLW_1SITE
-    ＋ SUM_HDR_1SITE（6 欄：情形欄加寬、多一欄「翻轉條件／須辦事項」），
-    因為把 S002 欄留空只會浪費 2.9 吋版面。
-    doubt_to：疑義列合併終點欄索引，預設 欄數-3（7 欄制留兩個判定欄）。"""
+def sum_page(page, sub, rows, conclusion=None, merge=None, top=None, colw=None,
+             chapter=None, size=None, doubt_row=None, doubt_to=None):
+    """綜合說明總表頁（skill parcel-briefing-deck「法規評估表的定案寫法」，2026-08-07 定案）。
+
+    rows：首列為表頭。單一案場用 SUM_HDR_1SITE＋SUM_COLW_1SITE（五欄：評估事項｜相關法規｜
+          法規要求｜基地情形｜判定）；多案場用 SUM_HDR＋SUM_COLW（情形與判定逐案場展開）。
+    conclusion：整案結論，字串或字串清單（兩三句短句），放**表格外、頁面底部**的文字方塊。
+          「執行疑義」列已廢除——長文字塞進表格列，超出投影片時整列消失。
+    merge：同一評估事項有多條法規時分列，給 [(起列, 迄列), …]（含頭尾、以 rows 索引計），
+          除「相關法規」「法規要求」兩欄外的欄位（評估事項、基地情形、判定）跨列合併；
+          合併後保留起列內容，其餘列對應格請留空。
+    doubt_row／doubt_to：舊格式參數，已廢除，傳入即停止。"""
+    if doubt_row is not None or doubt_to is not None:
+        raise SystemExit(
+            "sum_page 的 doubt_row／doubt_to（「執行疑義」列）已廢除（2026-08-07 定案、2026-12-01 引擎同步）。"
+            "整案結論改用 conclusion=[…] 放頁尾文字方塊；請勿照抄 2026-08-07 前的舊案 build_deck.py，"
+            "範本見 skill parcel-briefing-deck/references/build_deck_範本.py")
     s = new(); header(s, "綜合說明", sub, page, chapter)
     # 圖例置分隔線(0.866)下方一列、靠右（YAML 頁首改大後，原置頁首右側會與 28pt 副標
     # 重疊，2026-08-19 改）。底緣 ~1.16" < 表格起點 SUM_T 1.20"，不壓表。
@@ -429,15 +449,41 @@ def sum_page(page, sub, rows, doubt_row=None, top=None, colw=None, doubt_to=None
     ncol = len(rows[0])
     # size：列數多到 12pt 撐破版面時降一級（2026-09-04 兩基地合併版新增）。
     # ⚠ 降字級只是最後手段，先想能不能精簡文字——總表塞不下常代表話講太長。
+    if colw is None:   # 依欄數挑預設欄寬，避免 5 欄表套到 7 欄欄寬而出錯
+        colw = {5: SUM_COLW_1SITE, 7: SUM_COLW}.get(ncol, [1] * ncol)
     gf = table(s, SUM_L, top or SUM_T, SUM_W, rows,
-               col_w=colw or SUM_COLW, size=size or SUM_SZ, ncol=ncol)
-    if doubt_row is not None:
-        t = gf.table
-        t.cell(doubt_row, 1).merge(t.cell(doubt_row, doubt_to if doubt_to is not None else ncol - 3))
-        for p in t.cell(doubt_row, 1).text_frame.paragraphs:
-            p.alignment = PP_ALIGN.LEFT
-            set_bullet(p, hang=0.16)
+               col_w=colw, size=size or SUM_SZ, ncol=ncol)
+    t = gf.table
+    for r0, r1 in (merge or []):
+        if not (1 <= r0 < r1 < len(rows)):
+            raise SystemExit(f"sum_page merge 範圍錯誤：({r0}, {r1})，須 1 ≤ 起列 < 迄列 < {len(rows)}")
+        for ci in range(ncol):
+            if ci in (1, 2):          # 相關法規、法規要求逐列各寫一條，不合併
+                continue
+            t.cell(r0, ci).merge(t.cell(r1, ci))
+    if conclusion:
+        items = [conclusion] if isinstance(conclusion, str) else list(conclusion)
+        box = tb(s, SUM_L, SUM_CONC_T, SUM_W, SUM_CONC_H, items, size or SUM_SZ,
+                 space_after=2, line=1.15)
+        for p in box.text_frame.paragraphs:
+            set_bullet(p, hang=0.18)
     return s
+
+
+def _check_legacy_summary():
+    """舊總表格式（「翻轉條件」欄、「執行疑義」列）出現在任何表格即回報。"""
+    bad = []
+    for i, slide in enumerate(_prs.slides, 1):
+        for sh in slide.shapes:
+            if not getattr(sh, "has_table", False) or not sh.has_table:
+                continue
+            for ri, row in enumerate(sh.table.rows):
+                cells = [c.text.strip() for c in row.cells]
+                if ri == 0 and any(m in c for c in cells for m in _LEGACY_SUM_MARKERS):
+                    bad.append(f"第{i}頁表頭含已廢除欄位：{[c for c in cells if any(m in c for m in _LEGACY_SUM_MARKERS)]}")
+                elif cells and cells[0] == "執行疑義":
+                    bad.append(f"第{i}頁表格含已廢除的「執行疑義」列")
+    return bad
 
 
 def _lint_markdown():
@@ -471,6 +517,13 @@ def save():
         for pg, t in bad[:10]:
             print(f"  ⚠ 第{pg}頁疑似 markdown 標記殘留：{t!r}")
         raise SystemExit("交付字串含 markdown 標記（規則28），請改用粗體屬性或移除標記")
+    bad = _check_legacy_summary()
+    if bad:
+        for b in bad[:10]:
+            print(f"  ✖ {b}")
+        raise SystemExit("總表仍是舊格式（「翻轉條件」欄／「執行疑義」列已於 2026-08-07 廢除），未存檔。"
+                         "改用五欄 SUM_HDR_1SITE、結論用 sum_page(conclusion=…)；"
+                         "範本見 skill parcel-briefing-deck/references/build_deck_範本.py")
     bad = _check_chapters()
     if bad:
         for b in bad[:10]:
