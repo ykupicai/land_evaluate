@@ -434,7 +434,9 @@ def _cond_ok(cond: dict, site_gdf, tot, county, item, log):
     """單組適用條件（各鍵全部成立）→ (成立 True／不成立 False／無法判定 None, 說明, 符合的宗地)。"""
     from shp_trust_utils import F_ZONE, F_LTYPE
     sub = site_gdf
-    why = []
+    if cond.get("_不屬樣態"):
+        return False, cond["_不屬樣態"], sub
+    why = [cond["_樣態依據"]] if cond.get("_樣態依據") else []
     ha = tot / 10000
     for key, cmp_, word in (("面積達_公頃", lambda h, t: h >= t, "達"),
                             ("面積逾_公頃", lambda h, t: h > t, "逾"),
@@ -516,13 +518,18 @@ def _rule_cond(c: dict) -> tuple[dict, list]:
     return out, manual
 
 
-def rule_groups(rule_ids, triggers: dict):
+def rule_groups(rule_ids, triggers: dict, declared: dict | None = None):
     """清單項目的規則編號 → 條件組清單 [(rule_id, 條件, 須人工判斷說明)]（任一組成立即適用）；
     任一規則沒有結構 → None（不套用，照舊檢核）。
 
     同一項目引多條規則時視為「任一規則觸發即適用」（例：出流管制 WRA-002 或 WRA-002-1）；
     須人工判斷只跟著該條規則，不擴及同項目的其他規則。
+
+    declared＝清單頂層「開發樣態認定」{rule_id: 說明}（2026-12-01 使用者裁示：開發樣態依申請目的
+    自動判斷，不再問人）。說明以「不屬」開頭 → 該規則不適用；其他值 → 開發樣態已認定、不再須人工判斷
+    （該規則若還有其他程式判不了的鍵，如山坡地可利用限度，仍須人工確認）。未宣告者照規格須人工確認。
     """
+    declared = declared or {}
     if not rule_ids or any(r not in triggers for r in rule_ids):
         return None
     groups = []
@@ -536,7 +543,17 @@ def rule_groups(rule_ids, triggers: dict):
                 man += m
             conds = [(merged, man)]
         for o, man in conds:
-            note = st.get("須人工判斷") or (f"{'、'.join(man)}須人工判斷" if man else "")
+            dv = str(declared.get(rid) or "").strip()
+            if "開發樣態" in man and dv:
+                if dv.startswith("不屬"):
+                    o = {"_不屬樣態": f"申請目的{dv}"}
+                    man = []
+                else:
+                    o = {**o, "_樣態依據": f"申請目的屬{dv}"}
+                    man = [k for k in man if k != "開發樣態"]
+                note = f"{'、'.join(man)}須人工判斷" if man else ""
+            else:
+                note = st.get("須人工判斷") or (f"{'、'.join(man)}須人工判斷" if man else "")
             groups.append((rid, o, f"{rid}：{note}" if note else ""))
     return groups
 
@@ -555,7 +572,8 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
         groups = [("", c, "") for c in (conds if isinstance(conds, list) else [conds])]
     else:
         triggers = load_triggers() if triggers is None else triggers
-        groups = rule_groups(normalize_rule_ids(item.get("規則編號")), triggers)
+        groups = rule_groups(normalize_rule_ids(item.get("規則編號")), triggers,
+                             item.get("_開發樣態認定"))
         if not groups:
             return True, "", site_gdf, ""
     reasons, unknown = [], False
@@ -956,6 +974,8 @@ def _run(site, a, sites):
         else:
             log.append("    ？ 本清單未標 法源查核日期，無法判斷法源是否過舊")
         for item in cfg.get("檢核項目", []):
+            if cfg.get("開發樣態認定"):
+                item = {**item, "_開發樣態認定": cfg["開發樣態認定"]}
             run_item(item, site, su, tot, sites, county, log, results)
         log.append("")
 

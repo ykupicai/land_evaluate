@@ -82,6 +82,20 @@ def test_rule_manual_judgment_becomes_confirm(monkeypatch):
     assert r["判定"].startswith("須人工確認") and r["原判定"] == "△"
 
 
+def test_declared_dev_type_resolves_manual(monkeypatch):
+    """清單宣告申請目的屬第N款 → 達門檻判 △（不再須人工確認）；宣告「不屬」→ 不適用。"""
+    big = _site(["一般農業區"] * 2, ["農牧用地"] * 2, size=110)    # 2.42 公頃
+    item = {"類型": "note", "名稱": "出流", "級別": "△", "規則編號": ["WRA-002"],
+            "_開發樣態認定": {"WRA-002": "第13款（老人福利機構）"}}
+    r = _run_trig(item, big, monkeypatch)
+    assert r["判定"] == "△" and "須人工判斷" not in r and "第13款" in r["適用依據"]
+    small = _site(["一般農業區"] * 2, ["農牧用地"] * 2)
+    assert _run_trig(item, small, monkeypatch)["判定"] == "不適用"     # 未達 1 公頃仍不適用
+    item["_開發樣態認定"] = {"WRA-002": "不屬第1～20款"}
+    r = _run_trig(item, big, monkeypatch)
+    assert r["判定"] == "不適用" and "不屬" in r["不適用理由"]
+
+
 def test_rule_without_structure_unchanged(monkeypatch):
     item = {"類型": "note", "名稱": "x", "級別": "△", "規則編號": ["WRA-002", "ZZ-1"]}
     assert _run_trig(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2), monkeypatch)["判定"] == "△"
