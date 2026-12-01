@@ -181,7 +181,19 @@ def test_version_gate_unknown_and_changed(case, monkeypatch):
     g.loc[0, "geometry"] = box(0, 0, 5, 5)                                   # 資料變動
     g.to_file(case / "cadastre" / "基地.shp", encoding="utf-8")
     assert "基地圖資" in deck.version_gate(str(case), units, h)[0]
-    assert "評估範圍" in deck.version_gate(str(case), units, "x" * 12)[0]     # 範圍變動
+    assert "評估範圍" in deck.version_gate(str(case), {"S1": ["A段1", "A段2"]}, h)[0]   # 本單元範圍變動
+
+
+def test_unchanged_unit_reused_when_other_unit_changes(case, monkeypatch):
+    """R8-1：S1 新增地號並重新確認、S10 不變 → 只 S1 須重跑，S10 可沿用。"""
+    sd.save(str(case), _confirmed("分別", bases={"S1": ["A段1"], "S10": ["A段9"]}))
+    _run_cz(case, monkeypatch, "--all-units")
+    rec = sd.load(str(case))
+    rec["候選基地"] = {"S1": ["A段1", "A段2"], "S10": ["A段9"]}
+    sd.save(str(case), sd.confirm(rec, "分別", "王", "S1 加 2 號", {}))
+    units, h, _ = sd.confirmed_units(str(case))
+    bad = deck.version_gate(str(case), units, h)
+    assert len(bad) == 1 and bad[0].startswith("S1：不一致"), bad
 
 
 # ── 5. 初步辨識可見標示 ─────────────────────────────────────────

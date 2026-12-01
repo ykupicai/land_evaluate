@@ -54,6 +54,13 @@ def scope_hash(units: dict, conf: dict) -> str:
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
+def unit_scope_hash(unit: str, keys) -> str:
+    """單一分析單元的範圍指紋：單元 ID＋排序地號（Codex 第八輪 R8-1）。
+    只改其他單元時本單元指紋不變，可沿用；合併／分別的差異已反映在單元 ID（「合併」）與地號上。"""
+    body = f"{unit}:{','.join(sorted(map(str, keys)))}"
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+
+
 def unit_key(units: dict) -> str:
     """相容舊名：只依分析單元算雜湊。"""
     return snapshot_hash(units)

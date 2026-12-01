@@ -818,7 +818,8 @@ def geom_hash(site) -> str:
 def fingerprint(unit, keys, site, scope_hash, joined, checklists) -> dict:
     """單元檢核結果的輸入指紋（2026-12-01 分析單元登記重新設計第二、四處）。"""
     return {"單元": unit, "地號": sorted(keys), "基地來源": os.path.abspath(joined),
-            "基地幾何雜湊": geom_hash(site), "範圍確認雜湊": scope_hash,
+            "基地幾何雜湊": geom_hash(site), "範圍確認雜湊": scope_hash,   # 整案確認，供追溯
+            "單元範圍雜湊": __import__("scope_decision").unit_scope_hash(unit, keys),   # 版本閘門比這個（R8-1）
             "規則庫雜湊": _sha(RULE_LIB_CSV)[:16] if os.path.exists(RULE_LIB_CSV) else "",
             "清單雜湊": {cl: _sha(os.path.join(CFG_DIR, cl + ".yaml"))[:16] for cl in checklists},
             "產出時間": datetime.datetime.now().isoformat(timespec="seconds")}

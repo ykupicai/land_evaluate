@@ -300,7 +300,8 @@ CHECK_DIR, CZ_FILE, ENV_FILE = "檢核", "禁止事由檢核.json", "環敏對�
 PRELIM_DIR = "_初步辨識"
 NO_CZ_KEY = "_無禁止事由檢核"
 REVIEW_FIELDS = ("確認人", "日期", "證據", "採用結論")
-FP_FIELDS = ("單元", "地號", "基地來源", "基地幾何雜湊", "範圍確認雜湊", "規則庫雜湊", "清單雜湊", "產出時間")
+FP_FIELDS = ("單元", "地號", "基地來源", "基地幾何雜湊", "範圍確認雜湊", "單元範圍雜湊",
+             "規則庫雜湊", "清單雜湊", "產出時間")
 
 
 def _short_sha(path) -> str:
@@ -417,7 +418,9 @@ def version_gate(case_dir: str, units: dict, scope_hash: str) -> list[str]:
         diff = []
         if fp["單元"] != u or sorted(map(str, fp["地號"])) != sorted(map(str, keys)):
             diff.append("分析單元地號")
-        if fp["範圍確認雜湊"] != scope_hash:
+        # 比**本單元**的範圍指紋，不比整案雜湊：只改其他單元時本單元可沿用（Codex 第八輪 R8-1）
+        import scope_decision as _sd
+        if fp["單元範圍雜湊"] != _sd.unit_scope_hash(u, keys):
             diff.append("評估範圍")
         try:
             import check_zones as _cz
