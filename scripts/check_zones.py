@@ -189,15 +189,22 @@ RULE_LIB_CSV = os.path.join(REPO, "config", "規則庫快取", "法令檢核規�
 
 
 def load_rule_library(path: str = RULE_LIB_CSV) -> dict:
-    """規則庫快取 → {rule_id: {"法規","現行版本","條號","核對狀態"}}。讀不到回空 dict（不阻斷檢核）。"""
+    """規則庫快取 → {rule_id: {"法規","法規代碼","現行版本","條號","核對狀態"[,"核對日期","文中版本日"]}}。
+    「核對日期」「文中版本日」是共用規則庫的結構化欄位，**快取有這兩欄才帶入**（沒有＝規則庫尚未加欄）。
+    讀不到回空 dict（不阻斷檢核）。"""
     import csv
     try:
         with open(path, encoding="utf-8-sig", newline="") as fh:
-            return {row["rule_id"]: {k: (row.get(k) or "").strip()
-                                     for k in ("法規", "法規代碼", "現行版本", "條號", "核對狀態")}
-                    for row in csv.DictReader(fh) if row.get("rule_id")}
+            rd = csv.DictReader(fh)
+            keys = ["法規", "法規代碼", "現行版本", "條號", "核對狀態"] + \
+                   [k for k in STRUCT_DATE_COLS if k in (rd.fieldnames or [])]
+            return {row["rule_id"]: {k: (row.get(k) or "").strip() for k in keys}
+                    for row in rd if row.get("rule_id")}
     except OSError:
         return {}
+
+
+STRUCT_DATE_COLS = ("核對日期", "文中版本日")
 
 
 def cache_version(path=None) -> str:
@@ -221,7 +228,9 @@ _CHECK_WORD = re.compile(r"核對|逐點核|逐字|逐條|抄錄|查核|校對|�
 
 
 def check_date(st: str) -> str:
-    """核對狀態文字 → 核對日期（YYYY-MM-DD）或「未載」（Codex 第三輪 N6）。
+    """核對狀態文字 → **建議**核對日期（YYYY-MM-DD）或「未載」（Codex 第三輪 N6）。
+    ⚠ 2026-12-01 起不參與檢核，只用於產生共用規則庫「核對日期」欄的一次性轉換建議清單
+    （scripts/rule_date_suggest.py），建議值須經使用者確認才寫入規則庫。
 
     文字須含核對動作字（已核對／逐點核／逐字／抄錄…），否則一律未載。候選＝西元日期，排除：
     標為版本者（緊前「版／版本」或緊後「版」，例「原文版本2025-01-01」「依 2025-01-01 版原文」）、
@@ -271,10 +280,29 @@ def source_trace(info: dict) -> dict:
     code = info.get("法規代碼", "")
     url = f"https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode={code}" if re.fullmatch(r"[A-Z]\d{7}", code) else ""
     m = re.search(r"[（(](.+)[）)]", st)
-    date = check_date(st)
-    r = _ROC_DATE.search(st)
-    roc = f"民國{int(r[1])}.{int(r[2]):02d}.{int(r[3]):02d}" if r else ""
-    return {"官方網址": url, "官方來源": (m[1] if m else "").strip()[:80], "核對日期": date, "文中版本日": roc}
+    return {"官方網址": url, "官方來源": (m[1] if m else "").strip()[:80],
+            "核對日期": structured_date(info), "文中版本日": info.get("文中版本日", "")}
+
+
+def structured_date(info: dict) -> str:
+    """核對日期**只讀規則庫的結構化欄位**，不從自由文字猜（2026-12-01 根因重新設計，
+    見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）：
+      欄位不存在 → 「未載（規則庫尚無結構化核對日期欄）」；空白 → 「未載」；
+      不是有效的 YYYY-MM-DD → 「格式錯誤：<原值>」；否則原值。
+    check_date() 只保留作一次性轉換的建議值工具，不參與檢核。"""
+    import datetime as _dt
+    if "核對日期" not in info:
+        return "未載（規則庫尚無結構化核對日期欄）"
+    v = str(info.get("核對日期") or "").strip()
+    if not v:
+        return "未載"
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ValueError
+        _dt.date.fromisoformat(v)
+    except ValueError:
+        return f"格式錯誤：{v}"
+    return v
 
 
 def rule_verification(rule_ids, lib: dict, version: str = "") -> list[dict]:

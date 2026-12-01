@@ -174,3 +174,35 @@ def test_dedup_path_follows_same_batch_move(tmp_path):
     acts, stat = A.build_plan(s, case)
     assert ("舊版移05", old, case / "05_評估歷程" / "a.pptx") in acts
     assert stat["_dup_map"] == {s / "b.pptx": case / "05_評估歷程" / "a.pptx"}
+
+def test_copy_no_overwrite_never_clobbers(tmp_path):
+    # Codex 第五輪 R5-6：原名與 _2 都已存在時，不可覆寫既有檔
+    src = _mk(tmp_path, "src/a.pptx", b"new")
+    a = _mk(tmp_path, "dst/a.pptx", b"keep1"); a2 = _mk(tmp_path, "dst/a_2.pptx", b"keep2")
+    got = A.copy_no_overwrite(src, tmp_path / "dst" / "a.pptx")
+    assert got.name == "a_3.pptx" and got.read_bytes() == b"new"
+    assert a.read_bytes() == b"keep1" and a2.read_bytes() == b"keep2"
+
+
+def test_run_collision_moves_and_dedup_path(tmp_path, monkeypatch):
+    # 歷程目的地已被占用：舊 a 寫到 05/a_2；去重的 b 說明要指向 05/a_2，且既有 05/a 不被覆寫
+    import os
+    import time
+    monkeypatch.setattr(A, "REPO", tmp_path)
+    case_rel = "02非都市土地/x/y/z"
+    nas = tmp_path / "nas"
+    monkeypatch.setattr(A, "NAS", nas)
+    monkeypatch.setattr(A, "REQUIRE_UNC", False)
+    case = nas / case_rel
+    old = _mk(case, "03_評估成果/a.pptx", b"old")
+    os.utime(old, (time.time() - 1000, time.time() - 1000))
+    taken = _mk(case, "05_評估歷程/a.pptx", b"history")
+    s = tmp_path / "outputs" / "case"
+    _mk(s, "a.pptx", b"new"); _mk(s, "b.pptx", b"old")
+    monkeypatch.setattr(A, "deck_states", lambda src: [("b.pptx", "無法確認", "測試")])
+    rc = A.main(["run", "--case", "case", "--target", case_rel])
+    assert rc == 0
+    assert taken.read_bytes() == b"history"
+    assert (case / "05_評估歷程" / "a_2.pptx").read_bytes() == b"old"
+    note = (case / "00_案件索引" / "產線工作檔" / "簡報重產狀態.md").read_text(encoding="utf-8")
+    assert "a_2.pptx" in note

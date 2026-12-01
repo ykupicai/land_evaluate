@@ -10,11 +10,18 @@ import env_reconcile as E  # noqa: E402
 NGIS = [{"案場": "S001", "級別": "二級", "圖層名稱": "2-05淹水潛勢", "重疊面積_m2": "6820.59"},
         {"案場": "S001", "級別": "一級", "圖層名稱": "地質敏感區（山崩與地滑）1140603", "重疊面積_m2": "120.5"}]
 SLIDE = "地質敏感區（山崩與地滑）1140603"
-META = {"查詢完成": {"案場": ["S001"], "層級": ["一級", "二級"]}}
+SHA = "a" * 64
 
 
-def rec(formal, ngis=None, meta=META):
-    return E.reconcile(formal, NGIS if ngis is None else ngis, meta)
+def record(*cells, sha=SHA, levels=("一級", "二級")):
+    """查詢紀錄；cells＝(案場, 層級, 狀態)，預設 S001 兩級皆已查。"""
+    cells = cells or (("S001", "一級", "已查有命中"), ("S001", "二級", "已查有命中"))
+    return {"應查層級": list(levels), "環敏NGIS_csv_sha256": sha,
+            "紀錄": [{"案場": s, "層級": lv, "狀態": st} for s, lv, st in cells]}
+
+
+def rec(formal, ngis=None, rcd=None):
+    return E.reconcile(formal, NGIS if ngis is None else ngis, rcd or record(), SHA)
 
 
 def _f(項目, 結果, **kw):
@@ -95,15 +102,31 @@ def test_other_agency_and_input_errors():
         rec([_f("淹水潛勢", "有"), _f("淹水潛勢", "無")], NGIS)
 
 
-def test_completion_record_required_and_placeholder_validated():
-    """Codex 第四輪 R4-1：沒有查詢完成紀錄（或案場對不上）時，未命中不能判一致；占位列面積也要驗。"""
-    r = E.reconcile([_f("自然保留區", "無")], NGIS, None)[0]
-    assert r["須確認"] == "是" and "完成狀態不明" in r["對帳結果"]
-    r = E.reconcile([_f("自然保留區", "無")], NGIS, {"查詢完成": {"案場": ["S001", "S002"]}})[0]
+@pytest.mark.parametrize("rcd, sha, why", [
+    (None, SHA, "沒有"),                                                          # 無紀錄（舊版產出）
+    (record(levels=("一級",)), SHA, "應查層級不完整"),                              # R5-1 層級不足
+    (record(("S001", "一級", "已查有命中")), SHA, "缺紀錄"),                         # 缺二級那一格
+    (record(("S001", "一級", "已查有命中"), ("S001", "二級", "失敗")), SHA, "失敗"),  # 上游失敗
+    (record(("S001", "一級", "已查有命中"), ("S001", "二級", "失敗（幾何缺漏）")), SHA, "幾何缺漏"),
+    (record(), "b" * 64, "CSV 與目前"),                                            # 版本混用／截斷
+    (record(("S002", "一級", "已查有命中"), ("S002", "二級", "已查有命中")), SHA, "不一致"),
+    ({"紀錄": "x"}, SHA, "格式不合"),
+    (record(("S001", "一級", "已查有命中"), ("S001", "一級", "已查有命中")), SHA, "重複"),
+])
+def test_completion_record_is_the_only_evidence(rcd, sha, why):
+    """根因重新設計：只認查詢紀錄；任一格缺漏、失敗、與 CSV 不符 → 完成狀態不明，未命中不判一致。"""
+    r = E.reconcile([_f("自然保留區", "無")], NGIS, rcd, sha)[0]
+    assert r["須確認"] == "是" and "完成狀態不明" in r["對帳結果"] and why in r["對帳結果"], r["對帳結果"]
+
+
+def test_hit_is_evidence_and_placeholders_validated():
+    # 有命中的項目不受完成狀態影響（命中本身就是證據）
+    assert E.reconcile([_f("淹水潛勢", "有")], NGIS, None, SHA)[0]["對帳結果"] == "一致"
+    for row in (E.ZERO_ROW, E.PENDING_ROW):
+        for bad in ("bad", "5"):
+            with pytest.raises(E.InputError):
+                rec([_f("自然保留區", "無")], [{"案場": "S001", "圖層名稱": row, "重疊面積_m2": bad}])
+    # 「查詢未完成」占位列＋紀錄有失敗 → 不明
+    r = rec([_f("自然保留區", "無")], [{"案場": "S001", "圖層名稱": E.PENDING_ROW, "重疊面積_m2": "0"}],
+            record(("S001", "一級", "失敗"), ("S001", "二級", "已查零命中")))[0]
     assert "完成狀態不明" in r["對帳結果"]
-    # 有命中的項目不受影響（命中本身就是證據）
-    r = E.reconcile([_f("淹水潛勢", "有")], NGIS, None)[0]
-    assert r["對帳結果"] == "一致"
-    for bad in ("bad", "5"):
-        with pytest.raises(E.InputError):
-            rec([_f("自然保留區", "無")], [{"案場": "S001", "圖層名稱": E.ZERO_ROW, "重疊面積_m2": bad}])

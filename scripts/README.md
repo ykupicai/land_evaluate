@@ -40,6 +40,7 @@
 | `osm_sensitive_poi.py` | OSM 敏感設施初篩。**已降級為輔助**（社福、宗教場所用），聚落判定不要再用它。`nearest_category()`（2026-08-06 新增）供 `check_zones.py` 的 `osm_distance` 型別呼叫，目前用於「營區200公尺」——判定恆為須函詢，OSM 只附參考距離 |
 | `persite_stats.py` | 逐案場統計 → `逐案場統計.json`，簡報數字的唯一來源 |
 | `ngis_sensitive.py` | **⓪b 環敏套疊（★正式程序，2026-08-05）**：橋接 skill `ngis-sensitive`，把 ⓪a 基地幾何餵 NGIS 官方 54 圖層（一級25/二級29）做**實際空間套疊**，回命中項＋重疊面積＋佔比。免登入 <1 秒；`--per-site` 逐案場。龍崎三方驗證（山坡地一字不差、自然保留區 8.88㎡ 與平台相同）。⚠ 初步評估非正式套繪；描述性欄位上游有亂碼勿引用；**勿走 skill 的 `check.py --parcel`**（重查地籍慢 20 秒） |
+| `rule_date_suggest.py` | **規則庫「核對日期」欄一次性轉換建議清單**（2026-12-01 根因重新設計）：以 `check_zones.check_date()` 判讀快取的核對狀態文字，產 `outputs/_maintenance/規則庫核對日期建議清單_<日期>.csv`（建議值＋原文＋判讀說明）交使用者確認，再由知識庫工作階段寫入共用 repo。不改規則庫 |
 | `env_reconcile.py` | **正式環敏查詢 vs NGIS 逐項對帳**（2026-12-01，Codex 第二輪複查第 3 條）：`--template` 產 `正式環敏查詢_待填.csv`（預填 NGIS 命中項），依 eland 查詢結果通知書謄錄後 `--formal` 對帳，寫 `環敏對帳.csv`。正式有／NGIS 未命中、NGIS 有／正式無、另洽／暫緩、備註點名地號一律列「須確認」（exit 1）。NGIS 0 命中不代表已排除 |
 | `env_prescreen.py` | **備選①**（需法定「應查/免查」口徑時用）環敏**免登入**初篩＋與平台結果對帳。初篩用**離線『應免查範圍』PDF**（取代線上 eland，2026-08-05）判應查/免查 → 應查項套疊遠端/本機圖資。橋接 skill `env-sensitivity-check`。自動讀 ⓪a 的 `cadastre/基地.shp`；有 `環境敏感套疊.csv` 時產 `環境敏感對帳.csv` 標★不一致。**初篩非正式判定，法定用途以平台／正式查復為準** |
 | `parse_exempt_pdf.py` | 官方『應免查範圍』PDF → `config/環敏應免查範圍.json`（初篩資料源）。⚠ 長項目名會換行、免查列取相反、粒度三種——坑寫在 `tests/test_exempt_prescreen.py` |

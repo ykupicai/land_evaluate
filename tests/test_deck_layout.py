@@ -270,21 +270,31 @@ def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
         f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n'
         f'  總表項目: 營區距離\n  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
 
-    def table_deck(rows):
-        deck.init(str(tmp_path), 'f.pptx', final=True)
+    def add_tbl(rows, name):
         s = deck.new()
-        t = s.shapes.add_table(len(rows), 2, 0, 0, Inches(6), Inches(2)).table
-        for i, (a, b) in enumerate(rows):
-            t.cell(i, 0).text, t.cell(i, 1).text = a, b
+        gf = s.shapes.add_table(len(rows) + 1, 2, 0, 0, Inches(6), Inches(2))
+        gf.name = name
+        gf.table.cell(0, 0).text, gf.table.cell(0, 1).text = '評估事項', '基地情形'
+        for i, (a, b) in enumerate(rows, 1):
+            gf.table.cell(i, 0).text, gf.table.cell(i, 1).text = a, b
 
-    # 簽認齊全但總表沒寫採用結論 → 擋（N5）；結論寫在別列 → 擋；「不適用」那筆缺席 → 也擋（R4-2）
-    for rows in ([('封面', '')],
-                 [('軍事禁限建', '待查'), ('其他', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')],
-                 [('軍事禁限建', '經國防部函復不在禁限建範圍')]):
-        table_deck(rows)
+    def table_deck(rows, extra=None):
+        deck.init(str(tmp_path), 'f.pptx', final=True)
+        add_tbl(rows, deck.SUMMARY_NAME)
+        if extra:
+            add_tbl(extra, '附件表')
+
+    OK = [('軍事禁限建', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')]
+    # 擋：沒有總表；結論寫在別列；「不適用」缺席（R4-2）；附件表正確但總表待查、子字串項目（R5-3）
+    for rows, extra in (([], None),
+                        ([('軍事禁限建', '待查'), ('其他', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')], None),
+                        ([('軍事禁限建', '經國防部函復不在禁限建範圍')], None),
+                        ([('軍事禁限建', '仍待函詢'), ('營區距離', '周邊無營區')], OK),
+                        ([('軍事禁限建', '經國防部函復不在禁限建範圍'), ('非營區距離', '周邊無營區')], None)):
+        table_deck(rows, extra)
         with pytest.raises(SystemExit, match='總表'):
             deck.save()
-    table_deck([('軍事禁限建', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')])
+    table_deck(OK)
     deck.save()
     assert (tmp_path / 'f.pptx').exists()
 
@@ -401,3 +411,37 @@ def test_skill_template_passes_all_save_gates(tmp_path):
                        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stdout + r.stderr
     assert (tmp_path / "日期案名評估簡報.pptx").exists()
+
+def test_bad_sha_record_is_unknown_not_modified(tmp_path):
+    """R5-7：雜湊紀錄為 {}、list、無效雜湊時一律無法確認，不說成已修改、不拋例外。"""
+    p = tmp_path / 'r.pptx'
+    Presentation().save(p)
+    for bad in ('{}', '[]', 'null', '{"pptx_sha256": "abc"}'):
+        (tmp_path / 'r.pptx.sha256.json').write_text(bad, encoding='utf-8')
+        st, why = deck.deck_state(str(p))
+        assert st == '無法確認', (bad, st, why)
+        with pytest.raises(SystemExit, match='無比對基準|格式不合|讀不出'):
+            deck.init(str(tmp_path), 'r.pptx')
+
+
+def test_save_rechecks_target_after_init(tmp_path):
+    """R5-8：init 後目標檔才出現或被修改，save 擋下；force 時放行。"""
+    deck.init(str(tmp_path), 's.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    Presentation().save(tmp_path / 's.pptx')          # init 之後別人建立同名檔
+    with pytest.raises(SystemExit, match='init 後出現同名檔'):
+        deck.save()
+    deck.init(str(tmp_path), 's.pptx', force=True)
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    (tmp_path / 's.pptx').write_bytes(b'changed')       # force 模式明示覆寫
+    deck.save()
+    assert (tmp_path / 's.pptx.sha256.json').exists()
+
+
+def test_summary_review_keys_split_by_site(tmp_path):
+    """R5-3：同名不同案場的須函詢項目分開覆核。"""
+    import json
+    (tmp_path / '禁止事由檢核.json').write_text(json.dumps(
+        [{'名稱': 'x', '案場': 'S1', '判定': '須函詢'}, {'名稱': 'x', '案場': 'S2', '判定': '須函詢'}],
+        ensure_ascii=False), encoding='utf-8')
+    assert list(deck.review_items(str(tmp_path))) == ['x@S1', 'x@S2']

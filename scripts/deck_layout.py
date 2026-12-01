@@ -203,6 +203,28 @@ def _sha256(path) -> str:
 
 
 _assets: dict = {}            # pic() 實際放進簡報的圖檔：相對案件資料夾路徑 → 絕對路徑
+_SHA_RE = _re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_sha(v) -> bool:
+    return isinstance(v, str) and bool(_SHA_RE.match(v))
+
+
+def load_sha_record(meta_path: str):
+    """讀 `<pptx>.sha256.json` 並驗格式 → (紀錄, 錯誤說明)。格式不合一律回錯誤（判無法確認），
+    不可把「沒有比對基準」說成「已修改」（Codex 第五輪 R5-7）。"""
+    import json as _json
+    try:
+        rec = _json.loads(io.open(meta_path, encoding="utf-8").read())
+    except Exception as e:  # noqa: BLE001
+        return None, f"產出雜湊紀錄讀不出（{e}）"
+    if not isinstance(rec, dict):
+        return None, f"產出雜湊紀錄格式不合（應為物件，實為 {type(rec).__name__}）"
+    if not _is_sha(rec.get("pptx_sha256")):
+        return None, "產出雜湊紀錄沒有有效的簡報雜湊（pptx_sha256），無比對基準"
+    if "assets" in rec and not isinstance(rec["assets"], dict):
+        return None, "產出雜湊紀錄的圖檔清單格式不合"
+    return rec, ""
 
 
 def deck_state(pptx_path: str) -> tuple[str, str]:
@@ -212,19 +234,20 @@ def deck_state(pptx_path: str) -> tuple[str, str]:
     「未偵測到變動」＝簡報與內容檔都與產出時一致，但未經重建比對，不等於已驗證可重產；
     「無法確認」＝沒有產出紀錄、紀錄讀不出，或內容檔已不存在。
     說明另列建置依賴（引擎 deck_layout.py、圖檔）是否與產出時相同（Codex 第三輪 N8）。"""
-    import json as _json
     meta = pptx_path + ".sha256.json"
     if not os.path.exists(meta):
         return "無法確認", "沒有產出雜湊紀錄（2026-12-01 前產出，或非由 deck_layout 產出）"
-    try:
-        rec = _json.loads(io.open(meta, encoding="utf-8").read())
-    except Exception as e:  # noqa: BLE001
-        return "無法確認", f"產出雜湊紀錄讀不出（{e}）"
-    if _sha256(pptx_path) != rec.get("pptx_sha256"):
+    rec, err = load_sha_record(meta)
+    if err:
+        return "無法確認", err
+    if _sha256(pptx_path) != rec["pptx_sha256"]:
         return "已修改", "簡報檔雜湊與產出時不同（人工修改或另存），內容檔已落後"
     here = os.path.dirname(pptx_path)
     deps = []
-    if _sha256(__file__) != rec.get("deck_layout_sha256"):
+    eng = rec.get("deck_layout_sha256")
+    if not _is_sha(eng):
+        deps.append("產出時未記錄引擎雜湊")
+    elif _sha256(__file__) != eng:
         deps.append("引擎 deck_layout.py 已更新")
     if "assets" not in rec:
         deps.append("產出時未記錄圖檔清單")
@@ -238,7 +261,7 @@ def deck_state(pptx_path: str) -> tuple[str, str]:
     deck = os.path.join(here, "build_deck.py")
     if not os.path.exists(deck):
         return "無法確認", "內容檔 build_deck.py 不存在，無法重產" + dep_note
-    if not rec.get("build_deck_sha256"):
+    if not _is_sha(rec.get("build_deck_sha256")):
         # Codex 第四輪 R4-6：產出時沒有內容檔基準，現在才出現的 build_deck.py 無法證明與簡報一致
         return "無法確認", "產出時沒有記錄內容檔雜湊（當時無 build_deck.py），現有內容檔無法證明與簡報一致" + dep_note
     if _sha256(deck) != rec["build_deck_sha256"]:
@@ -268,6 +291,8 @@ def _write_sha(out_path: str):
 # 缺紀錄就不存檔。△（待後續法定審議）不在此列，初評仍可交付。
 REVIEW_FILE = "覆核紀錄.yaml"
 _final = False
+_force = False
+_target_state = None          # init 時目標檔的雜湊（不存在為 None）
 
 
 CZ_FILE, ENV_FILE = "禁止事由檢核.json", "環敏對帳.csv"
@@ -289,7 +314,9 @@ def review_items(case_dir: str) -> dict:
     if os.path.exists(cz):
         for r in _json.loads(io.open(cz, encoding="utf-8").read()):
             if "函詢" in str(r.get("判定", "")) or "確認" in str(r.get("判定", "")):
-                out.setdefault(str(r.get("名稱", "?")), CZ_FILE)
+                # 有案場欄時鍵為「名稱@案場」，同名不同案場分開覆核（不合併，Codex 第五輪 R5-3）
+                site = str(r.get("案場") or "").strip()
+                out.setdefault(str(r.get("名稱", "?")) + (f"@{site}" if site else ""), CZ_FILE)
     ev = os.path.join(case_dir, ENV_FILE)
     if os.path.exists(ev):
         with io.open(ev, encoding="utf-8-sig", newline="") as fh:
@@ -332,24 +359,42 @@ def pending_reviews(case_dir: str, final: bool = False) -> list[str]:
     return out
 
 
-def conclusions_missing_in_deck(case_dir: str, table_rows: list[str]) -> list[str]:
-    """定稿比對（Codex 第四輪 R4-2）：每筆完成覆核（已確認**與不適用**）的項目，覆核紀錄須寫「總表項目」，
-    且簡報表格中要有**同一列**同時含該總表項目與採用結論原文，否則列出。
-    table_rows＝簡報所有表格逐列的文字（每列各格串接）。比對前去除空白。
-    ⚠ 只能確認結論寫在對應那一列，不能判斷該列其他文字是否與結論矛盾——仍須人工看。"""
+def _ns(s) -> str:
+    return _re.sub(r"\s", "", str(s or ""))
+
+
+def conclusions_missing_in_deck(case_dir: str, tables: dict) -> list[str]:
+    """定稿比對（2026-12-01 根因重新設計，見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）：
+
+    只讀 sum_page 命名的總表（tables＝{表名: [(項目欄值, [該列合併範圍內其餘各格文字])]}，由 _summary_tables 產生），
+    不看附件或其他表格。每筆完成覆核（已確認、不適用）的項目：
+      ‧ 覆核紀錄須填「總表項目」，須**完全等於**總表項目欄（去空白後相等，不用包含）；
+      ‧ 鍵為「名稱@案場」時讀 SUMMARY_TABLE:<案場>，否則讀唯一的 SUMMARY_TABLE；
+      ‧ 項目須恰好對到一列，採用結論須出現在該列（含合併範圍）其餘欄位中。
+    ⚠ 該列其他文字是否與結論矛盾，仍須人工看。"""
     rec = _load_review(case_dir)
-    rows = [_re.sub(r"\s", "", r) for r in table_rows]
     bad = []
-    for n in review_items(case_dir):
-        v = rec.get(n)
-        if not (isinstance(v, dict) and str(v.get("狀態")) in ("已確認", "不適用")):
+    items = [n for n in review_items(case_dir)
+             if isinstance(rec.get(n), dict) and str(rec[n].get("狀態")) in ("已確認", "不適用")]
+    if items and not tables:
+        return [f"簡報沒有總表（{SUMMARY_NAME}，由 sum_page 產生），無法比對採用結論"]
+    for n in items:
+        v = rec[n]
+        site = n.split("@", 1)[1] if "@" in n else ""
+        name = f"{SUMMARY_NAME}:{site}" if site and f"{SUMMARY_NAME}:{site}" in tables else (
+            SUMMARY_NAME if SUMMARY_NAME in tables else (next(iter(tables)) if len(tables) == 1 else None))
+        if name is None:
+            bad.append(f"{n}：有多張總表，找不到案場「{site}」對應的那一張")
             continue
-        c = _re.sub(r"\s", "", str(v.get("採用結論") or ""))
-        item = _re.sub(r"\s", "", str(v.get("總表項目") or ""))
+        item, c = _ns(v.get("總表項目")), _ns(v.get("採用結論"))
         if not item:
             bad.append(f"{n}：覆核紀錄未填「總表項目」（總表中對應那一列的項目名稱）")
-        elif not any(item in r and c in r for r in rows):
-            bad.append(f"{n}：總表找不到同時含「{item}」與採用結論「{c[:30]}」的列")
+            continue
+        hit = [cells for key, cells in tables[name] if _ns(key) == item]
+        if len(hit) != 1:
+            bad.append(f"{n}：總表「{name}」項目欄等於「{item}」的列有 {len(hit)} 列（須恰好 1 列）")
+        elif not any(c in _ns(t) for t in hit[0]):
+            bad.append(f"{n}：總表「{item}」那一列沒有採用結論「{c[:30]}」")
     return bad
 
 
@@ -369,13 +414,28 @@ def _write_review_template(case_dir: str, names: list[str]):
     io.open(os.path.join(case_dir, "覆核紀錄_待填.yaml"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
-def _table_rows() -> list[str]:
-    """簡報所有表格逐列文字（同列各格以 | 串接）。"""
-    out = []
-    for s in _prs.slides:
+def _summary_tables(prs=None) -> dict:
+    """只取 sum_page 命名的總表：{表名: [(項目欄值, [該列及其合併範圍內第 2 欄起各格文字])]}。
+    表名重複時回報錯誤（以 SystemExit 擋下），表頭列略過。"""
+    prs = prs or _prs
+    out = {}
+    for s in prs.slides:
         for sh in s.shapes:
-            if getattr(sh, "has_table", False) and sh.has_table:
-                out += ["|".join(c.text for c in row.cells) for row in sh.table.rows]
+            if not (getattr(sh, "has_table", False) and sh.has_table and str(sh.name).startswith(SUMMARY_NAME)):
+                continue
+            if sh.name in out:
+                raise SystemExit(f"簡報有兩張同名總表 {sh.name}；多案場請以 sum_page(site=…) 區分")
+            t, rows = sh.table, []
+            nrow = len(t.rows)
+            for ri in range(1, nrow):
+                c0 = t.cell(ri, 0)
+                if c0.is_spanned:
+                    continue
+                span = c0.span_height if c0.is_merge_origin else 1
+                texts = [t.cell(r, ci).text for r in range(ri, min(ri + span, nrow))
+                         for ci in range(1, len(t.columns))]
+                rows.append((c0.text, texts))
+            out[sh.name] = rows
     return out
 
 def _auto_chapter(main, chapter):
@@ -457,8 +517,8 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
 
     final：True＝定稿，`禁止事由檢核.json` 的須函詢／須確認項目未在 覆核紀錄.yaml 完成覆核就不存檔；
     False（預設）＝初評稿，只提醒並寫 覆核紀錄_待填.yaml。"""
-    global _prs, _blank, _grid, _here, _img, _out, _final
-    _final = final
+    global _prs, _blank, _grid, _here, _img, _out, _final, _force, _target_state
+    _final, _force = final, force
     _missing_pics.clear()      # 每份簡報獨立計算缺圖
     _chapter_log.clear()       # 章節字也每份簡報重新編號
     _page_log.clear()          # 頁碼檢查也每份簡報重新登記
@@ -471,12 +531,11 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
         # 指紋檔遺失時連雜湊都不查）；兩種紀錄都沒有＝無法確認是否手改，也擋下
         why = []
         if os.path.exists(meta):
-            try:
-                import json as _json
-                if _sha256(out_path) != _json.loads(io.open(meta, encoding="utf-8").read()).get("pptx_sha256"):
-                    why.append("完整檔案雜湊與上次產出不同")
-            except Exception as e:  # noqa: BLE001
-                why.append(f"雜湊紀錄讀不出（{e}）")
+            rec, err = load_sha_record(meta)
+            if err:
+                why.append(err)
+            elif _sha256(out_path) != rec["pptx_sha256"]:
+                why.append("完整檔案雜湊與上次產出不同")
         if os.path.exists(fp_path):
             try:
                 if _dump_pptx(out_path) != io.open(fp_path, encoding="utf-8").read():
@@ -496,6 +555,8 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
                 "  1) 比對找出手改處，回寫進 build_deck.py\n"
                 "  2) 確認無誤後改用 init(..., force=True) 重建\n"
                 f"  簡報：{out_path}")
+    # 記下目標檔此刻的狀態，save() 寫入前再比一次（Codex 第五輪 R5-8：init 之後才被手改或新建的檔也要擋）
+    _target_state = _sha256(out_path) if os.path.exists(out_path) else None
     _here = case_dir
     _img = os.path.join(case_dir, img_subdir)
     _out = os.path.join(case_dir, out_name)
@@ -715,8 +776,11 @@ def pic(slide, name, l, t, w):
     slide.shapes.add_picture(p, l, t, width=w, height=Emu(int(w * ratio)))
 
 
+SUMMARY_NAME = "SUMMARY_TABLE"
+
+
 def sum_page(page, sub, rows, conclusion=None, merge=None, top=None, colw=None,
-             chapter=None, size=None, doubt_row=None, doubt_to=None):
+             chapter=None, size=None, doubt_row=None, doubt_to=None, site=None):
     """綜合說明總表頁（skill parcel-briefing-deck「法規評估表的定案寫法」，2026-08-07 定案）。
 
     rows：首列為表頭。單一案場用 SUM_HDR_1SITE＋SUM_COLW_1SITE（五欄：評估事項｜相關法規｜
@@ -726,7 +790,9 @@ def sum_page(page, sub, rows, conclusion=None, merge=None, top=None, colw=None,
     merge：同一評估事項有多條法規時分列，給 [(起列, 迄列), …]（含頭尾、以 rows 索引計），
           除「相關法規」「法規要求」兩欄外的欄位（評估事項、基地情形、判定）跨列合併；
           合併後保留起列內容，其餘列對應格請留空。
-    doubt_row／doubt_to：舊格式參數，已廢除，傳入即停止。"""
+    doubt_row／doubt_to：舊格式參數，已廢除，傳入即停止。
+    site：多案場且各案場分頁出總表時給案場 ID。總表表格命名為 `SUMMARY_TABLE`（或 `SUMMARY_TABLE:<site>`），
+          定稿覆核只讀這張表（2026-12-01 根因重新設計，見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）。"""
     if doubt_row is not None or doubt_to is not None:
         raise SystemExit(
             "sum_page 的 doubt_row／doubt_to（「執行疑義」列）已廢除（2026-08-07 定案、2026-12-01 引擎同步）。"
@@ -744,6 +810,7 @@ def sum_page(page, sub, rows, conclusion=None, merge=None, top=None, colw=None,
         colw = {5: SUM_COLW_1SITE, 7: SUM_COLW}.get(ncol, [1] * ncol)
     gf = table(s, SUM_L, top or SUM_T, SUM_W, rows,
                col_w=colw, size=size or SUM_SZ, ncol=ncol)
+    gf.name = SUMMARY_NAME + (f":{site}" if site else "")
     t = gf.table
     for r0, r1 in (merge or []):
         if not (1 <= r0 < r1 < len(rows)):
@@ -840,12 +907,17 @@ def save():
                              "範本已寫入 覆核紀錄_待填.yaml")
         print(f"  （初評稿：{len(pend)} 項待覆核，定稿前須補 {REVIEW_FILE}；範本見 覆核紀錄_待填.yaml）")
     if _final:
-        bad = conclusions_missing_in_deck(_here, _table_rows())
+        bad = conclusions_missing_in_deck(_here, _summary_tables())
         if bad:
             for b in bad[:15]:
                 print(f"  ✖ {b}")
             raise SystemExit("定稿模式：覆核紀錄的採用結論沒有寫在總表對應那一列，未存檔。"
                              "請在 覆核紀錄.yaml 填「總表項目」，並讓總表該列寫法與採用結論一致")
+    now_state = _sha256(_out) if os.path.exists(_out) else None
+    if now_state != _target_state and not _force:
+        what = ("init 後出現同名檔" if _target_state is None else
+                "init 後已被刪除" if now_state is None else "init 後被修改")
+        raise SystemExit(f"★ 目標簡報{what}（{_out}），未存檔以免蓋掉。確認後重新 init（必要時 force=True）")
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
     _write_sha(_out)

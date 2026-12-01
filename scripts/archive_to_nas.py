@@ -37,6 +37,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 NAS = Path(r"\\192.168.1.134\Public-TN\1. 案件統整\2. 評估案件")
 assert str(NAS).startswith("\\\\"), "NAS 路徑必須是 \\\\ 開頭的 UNC"
+REQUIRE_UNC = True   # 只有測試在暫存目錄跑 run 時才關
 
 # ── NAS 整理規則的代碼表（來源：NAS整理/claude_code_案件整理規則.md）───────────
 CAT_NUR = {"UNK": "000無明確標的", "REN": "001再生能源", "IP": "002產業園區", "RES": "003住宅開發",
@@ -101,6 +102,23 @@ def deck_note(states: list, dest_names: dict, label: str) -> str:
                   "（skill parcel-briefing-deck/references/build_deck_範本.py）核對。"]
     lines += ["", "「未偵測到變動」只代表簡報與產出時一致，未經重建比對，不等於已驗證可重產。", ""]
     return "\n".join(lines)
+
+def copy_no_overwrite(src: Path, dst: Path) -> Path:
+    """複製到 dst；dst 已存在就依序試 _2、_3…，以「不存在才建立」（xb）開檔，**絕不覆寫既有檔**
+    （Codex 第五輪 R5-6：原本只試一次 _2，_2 也存在時 copy2 直接覆寫既有歷程檔）。回傳實際寫入路徑。"""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 1000):
+        cand = dst if i == 1 else dst.with_name(f"{dst.stem}_{i}{dst.suffix}")
+        try:
+            fh = open(cand, "xb")
+        except FileExistsError:
+            continue
+        with fh, open(src, "rb") as s:
+            shutil.copyfileobj(s, fh)
+        shutil.copystat(src, cand)
+        return cand
+    raise OSError(f"{dst} 的 _2～_999 都已存在")
+
 
 def md5(p: Path) -> str:
     h = hashlib.md5()
@@ -366,7 +384,7 @@ def main(argv=None) -> int:
     else:
         raise SystemExit("run 需 --target；plan 需 --target 或 --category＋--title")
     case = NAS / target
-    if not str(case).startswith("\\\\"):
+    if REQUIRE_UNC and not str(case).startswith("\\\\"):
         raise SystemExit("目的地不是 \\\\ 開頭的 NAS 路徑")
     acts, stat = build_plan(src, case, a.sub)
     print(f"目的地：{target}（{'既有案件，併入' if case.exists() else '新建'}）")
@@ -394,25 +412,33 @@ def main(argv=None) -> int:
     # 簡報來源檔名 → NAS 上**驗證過**的實際位置（相對案件資料夾）：去重略過者記既有檔，
     # 複製成功者記實際目的檔（含方案前綴／尾碼），MD5 不符者記「未歸檔」（Codex 第三輪 N9）
     dup_decks = {f: p for f, p in stat["_dup_map"].items() if f.suffix.lower() == ".pptx"}
-    dest_names = {}
+    dest_names, actual = {}, {}            # actual：計畫目的地 → 實際寫入位置（撞名時加尾碼）
     for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:
-        y.parent.mkdir(parents=True, exist_ok=True)
-        if y.exists():
-            y = y.with_name(f"{y.stem}_2{y.suffix}")
-        shutil.copy2(x, y)
-        if md5(x) != md5(y):
-            print("  ✖ MD5 不符", y); bad += 1
+        try:
+            got = copy_no_overwrite(x, y)
+        except OSError as e:
+            print(f"  ✖ 複製失敗 {x} → {y}：{e}"); bad += 1
+            if x.suffix.lower() == ".pptx" and a_ == "複製":
+                dest_names[x.name] = "（未歸檔：複製失敗）"
+            continue
+        actual[y] = got
+        if md5(x) != md5(got):
+            print("  ✖ MD5 不符", got); bad += 1
             if x.suffix.lower() == ".pptx" and a_ == "複製":
                 dest_names[x.name] = "（未歸檔：複製後 MD5 不符）"
             continue
         if a_ == "舊版移05":
             x.unlink()
         elif x.suffix.lower() == ".pptx":
-            dest_names[x.name] = str(y.relative_to(case))
-    # 去重略過的簡報：搬移完成後重新驗證既有檔仍在且內容相同，才記它的位置
+            dest_names[x.name] = str(got.relative_to(case))
+    # 去重略過的簡報：套用實際搬移位置後重新驗證存在且內容相同，才記它的位置；不符算未完成（Codex 第五輪 R5-6）
     for f, p in dup_decks.items():
-        dest_names[f.name] = (str(p.relative_to(case)) if p.exists() and md5(p) == md5(f)
-                              else "（未確認：案內相同檔已移動或內容不同，請人工核對）")
+        p = actual.get(p, p)
+        if p.exists() and md5(p) == md5(f):
+            dest_names[f.name] = str(p.relative_to(case))
+        else:
+            dest_names[f.name] = "（未確認：案內相同檔已移動或內容不同，請人工核對）"
+            print(f"  ✖ 簡報 {f.name} 的案內相同檔位置無法確認"); bad += 1
     if states:   # 依方案分檔、只附加不覆寫，第二方案不會蓋掉第一方案的紀錄
         note = case / "00_案件索引" / "產線工作檔" / note_name
         note.parent.mkdir(parents=True, exist_ok=True)
@@ -430,7 +456,7 @@ def main(argv=None) -> int:
                  + (f"- 案內較舊之同名成果 {stat['外層舊版移05']} 檔移至 `05_評估歷程`。\n" if stat["外層舊版移05"] else "")
                  + (f"- 簡報重產狀態：{'；'.join(f'{dest_names.get(n, n)} {st}' for n, st, _ in states)}，"
                     f"說明見 `00_案件索引\\產線工作檔\\{note_name}`。\n" if states else ""))
-    print(f"完成：MD5 不符 {bad}；本機資料夾未刪（確認後由使用者決定）")
+    print(f"完成：失敗或未確認 {bad}；本機資料夾未刪（確認後由使用者決定）")
     return 1 if bad else 0
 
 

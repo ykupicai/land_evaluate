@@ -50,13 +50,17 @@ from config_loader import skill_path
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+LEVELS = ("一級", "二級")
+RECORD_FILE = "環敏NGIS_查詢紀錄.json"
 SKILL = skill_path("ngis-sensitive", "scripts")
 
 # ★ NGIS 已知涵蓋落差清單（2026-08-06 建，七股土資場案實錯）——這幾類 NGIS 曾經
@@ -209,11 +213,19 @@ def main():
     token = ngis.fetch_token()
     print(f"[ngis] token 取得成功；分析 {len(groups)} 組（{'逐案場' if a.per_site else '整份基地'}）")
 
-    all_rows, result = [], {}
+    all_rows, result, records = [], {}, []
     for sid, geom in groups.items():
         res = overlay.analyze(rings_of(geom), token=token, min_area=a.min_area)
         result[sid] = res
         hits = res["hits"]
+        lv_status = res.get("levels")
+        for lv in LEVELS:
+            st = (lv_status or {}).get(lv) or {"狀態": "失敗", "錯誤": "skill 未回報層級狀態（ngis-sensitive 版本過舊）"}
+            records.append({"案場": sid, "層級": lv, "時間": datetime.now().isoformat(timespec="seconds"),
+                            **{k: st[k] for k in ("狀態", "錯誤", "identify筆數", "命中數", "缺幾何", "門檻過濾")
+                               if k in st}})
+            if not str(st["狀態"]).startswith("已查"):
+                print(f"  ✖ {sid} {lv}查詢{st['狀態']}：{st.get('錯誤') or str(st.get('缺幾何')) + ' 筆命中要素缺幾何'}")
         print(f"  {sid}：基地 {res['site_area']:,.2f} ㎡，命中 {len(hits)} 項"
               f"（聯集重疊 {res['total_overlap_ratio'] * 100:.1f}%）")
         for h in hits:
@@ -226,7 +238,8 @@ def main():
                 "基地面積_m2": round(res["site_area"], 2),
             })
         if not hits:
-            all_rows.append({"案場": sid, "級別": "", "圖層名稱": "（54 項均無套疊）",
+            done = all(str(r["狀態"]).startswith("已查") for r in records if r["案場"] == sid)
+            all_rows.append({"案場": sid, "級別": "", "圖層名稱": "（54 項均無套疊）" if done else "（查詢未完成）",
                              "重疊面積_m2": 0, "佔基地_pct": 0,
                              "基地面積_m2": round(res["site_area"], 2)})
 
@@ -242,19 +255,39 @@ def main():
         {"來源": "內政部國土管理署 NGIS 環境敏感地區（一級25／二級29）",
          "口徑": "初步評估、非正式套繪；法定認定仍以 eland／主管機關為準",
          "基地來源": str(shp),
-         # 查詢完成紀錄（2026-12-01，Codex 第四輪 R4-1）：overlay.analyze 對每個案場以一級、二級
-         # 各一次 identify（layers=all）查全部圖層，任一次失敗即拋例外、整支中止；能寫到這裡＝
-         # 下列案場兩級皆完成。env_reconcile 以此判斷「未命中＝查過且零命中」。
-         # ⚠ 伺服器端若單一圖層靜默未回應，identify 本身無從得知（NGIS 已知涵蓋落差另見 KNOWN_GAPS）。
-         "查詢完成": {"案場": sorted(result), "層級": ["一級", "二級"], "圖層範圍": "layers=all"},
          "結果": result},
         ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    # 查詢紀錄（2026-12-01 根因重新設計，見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）：
+    # 每個「案場 × 應查層級」一筆狀態，綁定本次 CSV 與基地雜湊；**最後寫、先寫暫存檔再改名**，
+    # 中斷時不留半份。env_reconcile 只認這份紀錄判斷「未命中＝已查零命中」。
+    # ⚠ 伺服器正常回應卻少回某圖層，本機無從得知（NGIS 已知涵蓋落差，見 KNOWN_GAPS）。
+    rec = {"run_id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
+           "應查層級": list(LEVELS), "圖層範圍": "layers=all", "min_area": a.min_area,
+           "基地shp_sha256": _sha256(shp), "環敏NGIS_csv_sha256": _sha256(case_dir / "環敏NGIS.csv"),
+           "紀錄": records}
+    rp = case_dir / RECORD_FILE
+    tmp = rp.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, rp)
     print(f"→ {case_dir / '環敏NGIS.csv'}")
     print(f"→ {case_dir / '環敏NGIS.json'}")
+    print(f"→ {rp}")
+    failed = [r for r in records if not str(r["狀態"]).startswith("已查")]
     print("⚠ 交付口徑：初步評估、非正式套繪；描述性欄位（縣市名等）上游有亂碼壞值，勿直接引用。")
     print("⚠ NGIS 已知涵蓋落差（0 命中 ≠ 真的無涉及，務必交叉核對，不是查詢錯誤）：")
     for name, note in KNOWN_GAPS:
         print(f"    ・{name}：{note}")
+    if failed:
+        print(f"✖ {len(failed)} 個「案場×層級」查詢未完成（已記入 {RECORD_FILE}），該部分的「無套疊」不可採信，請重跑")
+        sys.exit(1)
+
+
+def _sha256(p) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 if __name__ == "__main__":
