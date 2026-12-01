@@ -19,6 +19,8 @@
 
 **這條產線的流程定義在 skill `cadastral-map-pipeline`**（`~/.claude/skills/`，獨立 git repo）。
 本檔記錄「引擎側」（本專案腳本）的狀態與坑；流程順序、交接約定、閘門一律以該 skill 為準。
+skills 資料夾的 GitHub repo `ykupicai/land_evaluate_skills` **只放本專案的 skill**（使用者 2026-12-01 定案）：
+同資料夾裡別的專案的 skill（fishpv 漁電共生系列、ragic-api 等）不提交、不推上，看到未追蹤或有修改也不要順手加進去。
 
 ## 案型判斷（開案第一步，決定後面整條路怎麼走）
 
