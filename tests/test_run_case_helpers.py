@@ -521,11 +521,16 @@ def test_cleanup_intermediate_removes_only_cache_dirs(tmp_path):
     assert not (tmp_path / "臨路評估" / "_work").exists()
     assert rc.cleanup_intermediate(tmp_path) == []   # 重跑不報錯
 
-def test_law_version_check_not_spawned_under_pytest(monkeypatch):
-    """錯法鎖（2026-12-01）：跑測試時 run_case.main() 會在背景啟動連網的法規比對，
-    一次測試帶出 6 支同時抓全國法規資料庫的程序。測試環境一律不啟動。"""
+def test_law_version_reads_kb_result_without_network(monkeypatch, tmp_path, capsys):
+    """2026-12-01 起改讀知識庫比對結果：不可再啟動任何子程序連網；讀不到不擋產線。"""
     import subprocess
     called = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: called.append(a))
-    rc.start_law_version_check()
+    p = tmp_path / "法規修正日比對.csv"
+    p.write_text("法規代碼,法規名稱,狀態,比對日期\nA1,甲法,一致,2026-12-01\nA2,乙法,官方已更新,2026-12-01\n",
+                 encoding="utf-8-sig")
+    r = rc.start_law_version_check(p)
+    assert r == {"官方已更新": 1, "需人工核對": 0, "比對日期": "2026-12-01"}
+    assert "乙法" in capsys.readouterr().out
+    assert rc.start_law_version_check(tmp_path / "無此檔.csv") is None
     assert called == []

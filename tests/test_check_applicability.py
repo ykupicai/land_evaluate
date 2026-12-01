@@ -1,0 +1,54 @@
+"""適用條件（2026-12-01）：不適用項目不可計成 △。"""
+import sys
+from pathlib import Path
+
+import geopandas as gpd
+from shapely.geometry import box
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import check_zones as cz  # noqa: E402
+
+
+def _site(zone, ltype, size=60):
+    return gpd.GeoDataFrame({"地號": ["1", "2"], "使分": zone, "使類": ltype},
+                            geometry=[box(0, 0, size, size), box(size, 0, 2 * size, size)], crs=3826)
+
+
+def _run(item, site):
+    log, res = [], []
+    su = site.geometry.union_all()
+    cz.run_item(item, site, su, float(su.area), None, "", log, res)
+    return res[0]
+
+
+def test_area_threshold_not_applicable_below():
+    r = _run({"類型": "note", "名稱": "2公頃", "級別": "△", "適用條件": {"面積達_公頃": 2}},
+             _site(["一般農業區"] * 2, ["農牧用地"] * 2))
+    assert r["判定"] == "不適用"
+
+
+def test_area_threshold_applies_above():
+    r = _run({"類型": "note", "名稱": "2公頃", "級別": "△", "適用條件": {"面積達_公頃": 2}},
+             _site(["一般農業區"] * 2, ["農牧用地"] * 2, size=110))
+    assert r["判定"] == "△"
+
+
+def test_zone_condition_and_subset():
+    item = {"類型": "note", "名稱": "特農重劃", "級別": "△",
+            "適用條件": {"使分含": "特定農業區", "使類含": "農牧用地"}}
+    assert _run(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2))["判定"] == "不適用"
+    r = _run(item, _site(["特定農業區", "一般農業區"], ["農牧用地"] * 2))
+    assert r["判定"] == "△" and r["適用地號"] == ["1"]
+
+
+def test_any_of_groups_outflow():
+    item = {"類型": "note", "名稱": "出流", "級別": "△",
+            "適用條件": [{"面積達_公頃": 1}, {"面積達_公頃": 0.2, "使分空白": True}]}
+    assert _run(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2))["判定"] == "不適用"
+    assert _run(item, _site([None, None], [None, None]))["判定"] == "△"
+
+
+def test_missing_field_does_not_skip():
+    site = _site(["一般農業區"] * 2, ["農牧用地"] * 2).drop(columns=["使分"])
+    r = _run({"類型": "note", "名稱": "x", "級別": "△", "適用條件": {"使分含": "特定農業區"}}, site)
+    assert r["判定"] == "△"        # 無法判定時照常檢核，不可判不適用

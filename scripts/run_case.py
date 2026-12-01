@@ -482,34 +482,35 @@ def cleanup_intermediate(case_dir: Path) -> list:
     return removed
 
 
-def start_law_version_check():
-    """每次啟動時比對規則庫的法規版本日與全國法規資料庫最新修正日（2026-12-01 使用者定案）。
-    官方網站一次要抓數十部法規、可能要幾分鐘，所以在**背景**跑、不擋產線；同一天內有快取不重抓。
-    先印上次的比對摘要；本次結果寫 outputs/_maintenance/law_version/最新報告.md、比對結果.csv。失敗不影響產線。
-    ★測試環境（pytest）不啟動：2026-12-01 實見跑一次測試就帶出 6 支同時連網的比對程序。"""
-    import os
-    import subprocess
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return
-    out = REPO / "outputs" / "_maintenance" / "law_version"
-    try:
-        rpt = out / "比對結果.csv"
-        if rpt.exists():
-            import csv as _csv
-            with open(rpt, encoding="utf-8-sig", newline="") as fh:
-                rows = list(_csv.DictReader(fh))
-            n = sum(r.get("狀態") == "官方已更新" for r in rows)
-            if n:
-                print(f"⚠ [法規版本] 上次比對有 {n} 部法規官方已更新、相關規則待重核（{out / '最新報告.md'}）")
-        out.mkdir(parents=True, exist_ok=True)
-        log = open(out / "最近一次執行.log", "w", encoding="utf-8")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen([sys.executable, "-X", "utf8", str(REPO / "scripts" / "law_version_check.py"), "--quiet"],
-                         stdout=log, stderr=subprocess.STDOUT, cwd=str(REPO), creationflags=flags)
-        print("[法規版本] 已在背景比對規則庫與全國法規資料庫最新修正日（結果見 outputs/_maintenance/law_version/最新報告.md）")
-    except Exception as e:  # noqa: BLE001 — 不阻斷產線
-        print(f"[法規版本] 背景比對未啟動：{e}")
+def start_law_version_check(src=None):
+    """啟動時讀知識庫的法規修正日比對結果（2026-12-01 起由知識庫每週一排程比對，本專案不再自行連網）。
 
+    結果檔＝衍古知識庫 70_法規索引\\法令檢核規則庫\\法規修正日比對.csv（共用 repo 每週一 08:30 比對後同步）。
+    有「官方已更新」或「需人工核對」時印提醒；讀不到（NAS 未掛載）只提示，不擋產線、不連網。
+    函式名沿用舊名，呼叫端不必改。"""
+    import csv as _csv
+    from sync_rule_library import SRC as _RULE_CSV
+    p = Path(src) if src else Path(_RULE_CSV).with_name("法規修正日比對.csv")
+    try:
+        with open(p, encoding="utf-8-sig", newline="") as fh:
+            rows = list(_csv.DictReader(fh))
+    except OSError:
+        print(f"[法規版本] 讀不到知識庫比對結果（NAS 未掛載？）：{p}")
+        return None
+    except Exception as e:  # noqa: BLE001 — 不阻斷產線
+        print(f"[法規版本] 知識庫比對結果讀取失敗：{e}")
+        return None
+    upd = [r for r in rows if r.get("狀態") == "官方已更新"]
+    chk = [r for r in rows if r.get("狀態") == "需人工核對"]
+    day = max((r.get("比對日期", "") for r in rows), default="")
+    if upd:
+        names = "、".join(r.get("法規名稱", "") for r in upd[:5])
+        print(f"⚠ [法規版本] 知識庫 {day} 比對：{len(upd)} 部法規官方已更新、相關規則待重核（{names}…）")
+    if chk:
+        print(f"[法規版本] 知識庫 {day} 比對：{len(chk)} 部需人工核對（{p}）")
+    if not upd and not chk:
+        print(f"[法規版本] 知識庫 {day} 比對：{len(rows)} 部無官方更新")
+    return {"官方已更新": len(upd), "需人工核對": len(chk), "比對日期": day}
 def main():
     args = sys.argv[1:]
     shp = lst = fetch = latlon = case = chosen = from_step = None

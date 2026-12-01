@@ -208,3 +208,15 @@ def test_draft_without_scope_is_stamped(tmp_path):
     deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), "封面")
     with pytest.raises(SystemExit, match="評估範圍"):
         deck.save()
+
+
+def test_single_base_auto_confirmed_multi_needs_user(tmp_path):
+    """2026-12-01 使用者裁示：基地僅一處不必再確認；兩處以上仍須使用者答覆。"""
+    one = tmp_path / "one"; one.mkdir()
+    assert sd.main(["--case", str(one), "--candidates", "S001=管寮段:868,869"]) == 0
+    units, _, err = sd.confirmed_units(str(one))
+    assert not err and len(units) == 1
+    two = tmp_path / "two"; two.mkdir()
+    assert sd.main(["--case", str(two), "--candidates", "S1=光和段:337", "S2=光和段:400"]) == 0
+    _, _, err2 = sd.confirmed_units(str(two))
+    assert err2

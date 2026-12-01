@@ -188,10 +188,16 @@ def main(argv=None) -> int:
             sec, _, nos = rest.partition(":")
             bases[name] = [f"{sec}{n}" for n in nos.split(",") if n]
         rec["候選基地"] = bases
-        save(str(case), rec)
         print(f"[評估範圍] 候選基地已寫入 {case / SCOPE_FILE}：{ {k: len(v) for k, v in bases.items()} }")
-        print("  請使用者選：合併／分別／先排除（排除須附理由），確認後用 --confirm 記錄")
-        return 0
+        if len(bases) == 1:
+            # 2026-12-01 使用者裁示：「如果基地僅有一處，就不用再透過我確認」
+            rec = confirm(rec, "合併", "自動（單一基地）", "使用者裁示：基地僅有一處時不必再確認（2026-12-01）", {})
+            save(str(case), rec)
+            print("  單一基地：依使用者 2026-12-01 裁示自動確認為合併評估")
+        else:
+            save(str(case), rec)
+            print("  請使用者選：合併／分別／先排除（排除須附理由），確認後用 --confirm 記錄")
+            return 0
     if a.confirm:
         try:
             ex = dict(s.split("=", 1) for s in a.exclude)
