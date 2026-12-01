@@ -57,6 +57,8 @@ EXCL_DIR = {"_tilecache", "_work", "_parts", "__pycache__"}
 EXCL = re.compile(r"(\.py$|^05_出圖清單|\.dump\.txt$|^00_總區位圖\.png$|^_grid_bg\.png$|\.log$|^batches\.json$|"
                   r"^sites_status\.csv$|^Thumbs\.db$|^desktop\.ini$|^~\$|^_nluz_out|進度\.json$|_backup\.)", re.I)
 BACKUP = re.compile(r"(備份|backup|_bak)", re.I)
+# 簡報產生腳本入案（使用者 2026-12-01 定案，NAS整理規則第 7 行）：只此一支，其餘 .py 仍不入案
+DECK_SCRIPT = {"build_deck.py"}
 SHP_EXT = {".shp", ".dbf", ".shx", ".prj", ".cpg", ".qmd", ".sbn", ".sbx", ".qix", ".qpj", ".kml", ".kmz",
            ".geojson", ".gpkg"}
 RESULT = re.compile(r"(檢核|統計|綠帶|環敏|環境敏感|周邊使用地|國土功能分區|灌排|區位圖_道路基準|計算式|環域|"
@@ -98,6 +100,8 @@ def classify(src: Path, f: Path, refs: set, gis_sub: str) -> Path:
         return Path("02_GIS工作") / gis_sub / rel
     if n == "STATE.md":
         return Path("00_案件索引") / "STATE_產線進度與案件事實.md"
+    if n in DECK_SCRIPT and rel.parent == Path("."):
+        return Path("00_案件索引") / "產線工作檔" / n
     if n == "_SESSION_STATE.md":
         return Path("00_案件索引") / "產線工作紀錄_SESSION_STATE.md"
     if ext == ".pptx" and BACKUP.search(n):
@@ -123,7 +127,8 @@ def classify(src: Path, f: Path, refs: set, gis_sub: str) -> Path:
 def build_plan(src: Path, case: Path, sub: str = ""):
     """回傳 (動作清單, 統計)；動作＝("複製"|"舊版移05", 來源, 目的)。不寫任何東西。"""
     files = [p for p in src.rglob("*") if p.is_file() and not (EXCL_DIR & set(p.relative_to(src).parts))]
-    keep = [p for p in files if not EXCL.search(p.name) or (p.suffix.lower() == ".pptx" and BACKUP.search(p.name))]
+    keep = [p for p in files if not EXCL.search(p.name) or (p.suffix.lower() == ".pptx" and BACKUP.search(p.name))
+            or (p.name in DECK_SCRIPT and p.parent == src)]
     refs = set()
     for q in src.glob("*.qgz"):
         refs |= qgz_refs(q)
@@ -219,21 +224,80 @@ def suggest(src: Path, category: str, title: str, when: str):
     return Path(bucket) / cats[category] / cty / name
 
 
-def same_subject(src: Path) -> list:
-    """以段名在 NAS 兩桶找疑似同標的舊案（只列出，不自動併）。"""
+def local_terms(src: Path) -> dict:
+    """本機案的比對鍵：段名、小段碼（如 CD0053）、新舊地號對照的新段碼。"""
     import geopandas as gpd
-    secs = set()
+    import pandas as pd
+    names, rows = set(), []
     for p in (src / "cadastre" / "基地.shp", *sorted(src.glob("joined/*.shp"))):
         if p.exists():
-            g = gpd.read_file(p)
+            g = gpd.read_file(p, ignore_geometry=True)
             for c in ("段", "20251201_3"):
                 if c in g.columns:
-                    secs |= {re.sub(r"(段|小段)$", "", str(s)) for s in g[c].dropna().unique()}
+                    for s in g[c].dropna().unique():
+                        s = str(s)
+                        names.add(re.sub(r"(段|小段)$", "", s))
+                        m = re.match(r"(.+?)段(.+?)小段$", s)
+                        rows.append((m.group(1), m.group(2)) if m else (re.sub(r"段$", "", s), ""))
+    codes = set()
+    idx_p = REPO / "config" / "section_index.csv"
+    if idx_p.exists() and rows:
+        idx = pd.read_csv(idx_p, dtype=str, encoding="utf-8").fillna("")
+        for sec, small in rows:
+            codes |= set(idx[(idx["段"] == sec) & (idx["小段"] == small)]["小段碼"])
+    new_codes = set()
+    for p in src.glob("*新舊地號對照*.csv"):
+        d = pd.read_csv(p, dtype=str, encoding="utf-8-sig")
+        if "新段碼" in d.columns:
+            new_codes |= {s.zfill(4) for s in d["新段碼"].dropna()}
+    return {"names": {n for n in names if n}, "codes": codes, "new_codes": new_codes}
+
+
+def _case_info(d: Path) -> tuple:
+    """NAS 舊案的索引與清冊文字（STATE／整理紀錄、土地清冊 csv、sitemap，只讀小檔），
+    以及其新舊地號對照 csv 的「新段碼」集合。"""
+    import csv
+    import io
+    out, nc = [], set()
+    for pat in ("00_案件索引/*.md", "01_原始資料/土地清冊/*.csv", "02_GIS工作/shp/sitemap*.csv"):
+        for f in d.glob(pat):
+            try:
+                if f.stat().st_size >= 5_000_000:
+                    continue
+                t = f.read_bytes().decode("utf-8-sig", "replace")
+            except OSError:
+                continue
+            out.append(t)
+            if f.suffix.lower() == ".csv" and "新舊地號" in f.name:
+                for r in csv.DictReader(io.StringIO(t)):
+                    if (r.get("新段碼") or "").strip().isdigit():
+                        nc.add(r["新段碼"].strip().zfill(4))
+    return "\n".join(out), nc
+
+
+def match_case(d: Path, terms: dict, text: str, nas_new_codes: set = frozenset()) -> list:
+    """回傳命中理由（純函式，供單測）。段名比資料夾名與內文；段碼只比帶前綴的小段碼（如 CD0053）；
+    4 碼新段碼只與舊案新舊地號對照的「新段碼」欄比對（單獨比 4 碼數字太容易誤中日期等）。"""
+    why = [f"資料夾名含「{n}」" for n in sorted(terms["names"]) if n in d.name]
+    why += [f"案內文件含段名「{n}」" for n in sorted(terms["names"]) if n not in d.name and n in text]
+    why += [f"案內文件含段碼 {c}" for c in sorted(terms["codes"]) if c and c in text]
+    why += [f"舊案新舊地號對照含新段碼 {c}" for c in sorted(set(terms["new_codes"]) & set(nas_new_codes))]
+    return why
+
+
+def same_subject(src: Path) -> list:
+    """在 NAS 兩桶同縣市下找疑似同標的舊案（只列出，不自動併）。
+    2026-12-01 起除資料夾名外，也比對舊案 STATE／清冊／sitemap 內的段名與段碼——
+    重測改段名的案子（友蚋段赤皮湖小段 CD0053 → 友二東段 CD0208）資料夾名多寫地名，只比名稱會漏。"""
+    terms = local_terms(src)
+    cty = county_of(src)
     hits = []
     for b in ("01都市計畫", "02非都市土地"):
-        for d in (NAS / b).glob("*/*/*"):
-            if d.is_dir() and any(s and s in d.name for s in secs):
-                hits.append(str(d.relative_to(NAS)))
+        for d in (NAS / b).glob(f"*/{cty or '*'}/*"):
+            if d.is_dir():
+                why = match_case(d, terms, *_case_info(d))
+                if why:
+                    hits.append(f"{d.relative_to(NAS)}（{'；'.join(why[:3])}）")
     return sorted(hits)
 
 
@@ -277,8 +341,8 @@ def main(argv=None) -> int:
             for h in hits[:15]:
                 print("  " + h)
         else:
-            print("依段名比對 NAS 資料夾名查無舊案——⚠ 舊案資料夾名未必含段名（例：友蚋案資料夾寫地名），"
-                  "仍請以地名／業主名人工確認有無同標的舊案")
+            print("同縣市舊案的資料夾名、STATE、清冊、sitemap 皆查無本案段名／段碼——"
+                  "舊案若無這些檔（早期人工歸檔），仍請以地名／業主名人工確認")
         return 0
     bad = 0
     for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:

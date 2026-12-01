@@ -38,7 +38,7 @@ def test_qgz_referenced_files_keep_relative_layout(tmp_path):
 
 def test_plan_excludes_work_files_and_skips_existing_duplicates(tmp_path):
     s = tmp_path / "outputs" / "case"
-    _mk(s, "build_deck.py"); _mk(s, "05_出圖清單_maxmap.csv"); _mk(s, "a.pptx.dump.txt")
+    _mk(s, "_make_x.py"); _mk(s, "05_出圖清單_maxmap.csv"); _mk(s, "a.pptx.dump.txt")
     _mk(s, "底圖/_tilecache/1.png"); _mk(s, "run.log")
     _mk(s, "評估簡報.pptx", b"deck")
     _mk(s, "禁止事由檢核.json", b"same")
@@ -48,6 +48,41 @@ def test_plan_excludes_work_files_and_skips_existing_duplicates(tmp_path):
     names = sorted(x.name for _, x, _ in acts)
     assert names == ["評估簡報.pptx"]
     assert stat["已有相同"] == 1 and stat["不入案(工作檔)"] == 4   # 圖磚快取目錄先整個排除，不計入
+
+
+def test_build_deck_goes_to_index_work_folder(tmp_path):
+    # 使用者 2026-12-01 定案：只有 build_deck.py 入案，其他 .py 照舊不入案
+    s = tmp_path / "outputs" / "case"
+    _mk(s, "build_deck.py", b"deck-src"); _mk(s, "_other.py"); _mk(s, "sub/build_deck.py", b"x")
+    acts, stat = A.build_plan(s, tmp_path / "nas_case")
+    assert [y.relative_to(tmp_path / "nas_case") for _, _, y in acts] == \
+        [Path("00_案件索引/產線工作檔/build_deck.py")]
+    assert stat["不入案(工作檔)"] == 2
+
+
+def _terms(names=(), codes=(), new_codes=()):
+    return {"names": set(names), "codes": set(codes), "new_codes": set(new_codes)}
+
+
+def test_same_subject_matches_resurveyed_case_by_content(tmp_path):
+    # 友蚋案型：資料夾名寫地名，段名只在 sitemap／STATE 內；新段碼在新舊地號對照
+    d = tmp_path / "20261022_EV-NUR-OTH-KEE-2026-001_基隆友蚋赤皮湖寵物生命紀念設施評估"
+    _mk(d, "02_GIS工作/shp/sitemap_案場定義.csv", "段,地號\n友二東段,20\n".encode("utf-8"))
+    _mk(d, "01_原始資料/土地清冊/01_新舊地號對照.csv",
+        "舊地號,清冊使類,清冊面積,新段碼,新地號\n2,農牧用地,660.0,0208,20\n".encode("utf-8"))
+    text, nc = A._case_info(d)
+    assert nc == {"0208"}
+    why = A.match_case(d, _terms(names={"友二東"}, new_codes={"0208"}), text, nc)
+    assert any("段名「友二東」" in w for w in why) and any("新段碼 0208" in w for w in why)
+    # 只靠新段碼也抓得到（本機段名查不到時）
+    assert A.match_case(d, _terms(new_codes={"0208"}), text, nc)
+
+
+def test_same_subject_bare_digits_do_not_match(tmp_path):
+    d = tmp_path / "20260208_某案"
+    _mk(d, "00_案件索引/整理紀錄.md", "2026-02-08 整理，共 0208 筆".encode("utf-8"))
+    text, nc = A._case_info(d)
+    assert A.match_case(d, _terms(names={"友二東"}, new_codes={"0208"}), text, nc) == []
 
 
 def test_shp_set_conflict_renames_whole_set(tmp_path):
