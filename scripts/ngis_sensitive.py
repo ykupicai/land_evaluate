@@ -241,7 +241,13 @@ def main():
     (case_dir / "環敏NGIS.json").write_text(json.dumps(
         {"來源": "內政部國土管理署 NGIS 環境敏感地區（一級25／二級29）",
          "口徑": "初步評估、非正式套繪；法定認定仍以 eland／主管機關為準",
-         "基地來源": str(shp), "結果": result},
+         "基地來源": str(shp),
+         # 查詢完成紀錄（2026-12-01，Codex 第四輪 R4-1）：overlay.analyze 對每個案場以一級、二級
+         # 各一次 identify（layers=all）查全部圖層，任一次失敗即拋例外、整支中止；能寫到這裡＝
+         # 下列案場兩級皆完成。env_reconcile 以此判斷「未命中＝查過且零命中」。
+         # ⚠ 伺服器端若單一圖層靜默未回應，identify 本身無從得知（NGIS 已知涵蓋落差另見 KNOWN_GAPS）。
+         "查詢完成": {"案場": sorted(result), "層級": ["一級", "二級"], "圖層範圍": "layers=all"},
+         "結果": result},
         ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(f"→ {case_dir / '環敏NGIS.csv'}")
     print(f"→ {case_dir / '環敏NGIS.json'}")

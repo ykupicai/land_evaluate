@@ -238,7 +238,10 @@ def deck_state(pptx_path: str) -> tuple[str, str]:
     deck = os.path.join(here, "build_deck.py")
     if not os.path.exists(deck):
         return "無法確認", "內容檔 build_deck.py 不存在，無法重產" + dep_note
-    if rec.get("build_deck_sha256") and _sha256(deck) != rec["build_deck_sha256"]:
+    if not rec.get("build_deck_sha256"):
+        # Codex 第四輪 R4-6：產出時沒有內容檔基準，現在才出現的 build_deck.py 無法證明與簡報一致
+        return "無法確認", "產出時沒有記錄內容檔雜湊（當時無 build_deck.py），現有內容檔無法證明與簡報一致" + dep_note
+    if _sha256(deck) != rec["build_deck_sha256"]:
         return "內容檔已變更", ("build_deck.py 在產出後被修改；簡報檔本身未變動，"
                               "重跑會得到與現簡報不同的結果" + dep_note)
     return "未偵測到變動", "簡報與內容檔與產出時一致" + dep_note + "；未經重建比對，不等於已驗證可重產"
@@ -329,43 +332,51 @@ def pending_reviews(case_dir: str, final: bool = False) -> list[str]:
     return out
 
 
-def conclusions_missing_in_deck(case_dir: str, deck_text: str) -> list[str]:
-    """已確認項目的「採用結論」須原文出現在簡報中（通常是總表那一格），否則列出。"""
+def conclusions_missing_in_deck(case_dir: str, table_rows: list[str]) -> list[str]:
+    """定稿比對（Codex 第四輪 R4-2）：每筆完成覆核（已確認**與不適用**）的項目，覆核紀錄須寫「總表項目」，
+    且簡報表格中要有**同一列**同時含該總表項目與採用結論原文，否則列出。
+    table_rows＝簡報所有表格逐列的文字（每列各格串接）。比對前去除空白。
+    ⚠ 只能確認結論寫在對應那一列，不能判斷該列其他文字是否與結論矛盾——仍須人工看。"""
     rec = _load_review(case_dir)
+    rows = [_re.sub(r"\s", "", r) for r in table_rows]
     bad = []
     for n in review_items(case_dir):
         v = rec.get(n)
-        if isinstance(v, dict) and str(v.get("狀態")) == "已確認":
-            c = str(v.get("採用結論") or "").strip()
-            if c and _re.sub(r"\s", "", c) not in _re.sub(r"\s", "", deck_text):
-                bad.append(f"{n}：採用結論「{c[:30]}」未出現在簡報")
+        if not (isinstance(v, dict) and str(v.get("狀態")) in ("已確認", "不適用")):
+            continue
+        c = _re.sub(r"\s", "", str(v.get("採用結論") or ""))
+        item = _re.sub(r"\s", "", str(v.get("總表項目") or ""))
+        if not item:
+            bad.append(f"{n}：覆核紀錄未填「總表項目」（總表中對應那一列的項目名稱）")
+        elif not any(item in r and c in r for r in rows):
+            bad.append(f"{n}：總表找不到同時含「{item}」與採用結論「{c[:30]}」的列")
     return bad
 
 
 def _write_review_template(case_dir: str, names: list[str]):
     lines = ["# 覆核紀錄範本：複製到 覆核紀錄.yaml 後逐項填寫。狀態只能填 已確認／不適用；",
              "# 確認人、日期、證據（函文字號、查詢結果、現勘照片等）、採用結論必填；",
-             "# 採用結論須與簡報總表的寫法一字不差（定稿會比對）；檢核檔雜湊已預填，檢核重跑後須重新確認。"]
+             "# 總表項目＝總表中對應那一列的項目名稱；定稿會比對總表同一列須同時含總表項目與採用結論原文；",
+             "# 檢核檔雜湊已預填，檢核重跑後須重新確認。"]
     items = review_items(case_dir)
     for n in names:
         if n.startswith("（缺"):
             lines += [f"{NO_CZ_KEY}:", "  確認人: ", "  日期: ", "  證據: "]
             continue
         sha = _short_sha(os.path.join(case_dir, items.get(n, CZ_FILE)))
-        lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  採用結論: ",
-                  f"  檢核檔雜湊: {sha}"]
+        lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  總表項目: ",
+                  "  採用結論: ", f"  檢核檔雜湊: {sha}"]
     io.open(os.path.join(case_dir, "覆核紀錄_待填.yaml"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
-def _deck_text() -> str:
-    parts = []
+def _table_rows() -> list[str]:
+    """簡報所有表格逐列文字（同列各格以 | 串接）。"""
+    out = []
     for s in _prs.slides:
         for sh in s.shapes:
-            if sh.has_text_frame:
-                parts.append(sh.text_frame.text)
             if getattr(sh, "has_table", False) and sh.has_table:
-                parts += [c.text for row in sh.table.rows for c in row.cells]
-    return "\n".join(parts)
+                out += ["|".join(c.text for c in row.cells) for row in sh.table.rows]
+    return out
 
 def _auto_chapter(main, chapter):
     """決定本頁章節字。chapter=None → 自動；字串 → 照用；False → 本頁刻意不放（不登記、不檢查）。"""
@@ -473,8 +484,11 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
             except Exception as e:  # noqa: BLE001
                 if not os.path.exists(meta):
                     why.append(f"版面指紋讀不出（{e}）")
-        if not os.path.exists(meta) and not os.path.exists(fp_path):
-            why.append("沒有任何產出紀錄（.sha256.json／.dump.txt），無法確認是否手改")
+        if not os.path.exists(meta):
+            # Codex 第四輪 R4-5：只剩舊式版面指紋時，字級、高度、框線、圖片等手改都比不出來 → 視為無法確認
+            why.append("沒有完整檔案雜湊紀錄（.sha256.json）" +
+                       ("，只有舊式版面指紋，字級／高度／圖片等手改比對不出" if os.path.exists(fp_path)
+                        else "，也沒有版面指紋") + "，無法確認是否手改")
         if why:
             raise SystemExit(
                 "★ 磁碟上的簡報可能已在 PowerPoint 手改過（" + "；".join(why) + "）！\n"
@@ -826,12 +840,12 @@ def save():
                              "範本已寫入 覆核紀錄_待填.yaml")
         print(f"  （初評稿：{len(pend)} 項待覆核，定稿前須補 {REVIEW_FILE}；範本見 覆核紀錄_待填.yaml）")
     if _final:
-        bad = conclusions_missing_in_deck(_here, _deck_text())
+        bad = conclusions_missing_in_deck(_here, _table_rows())
         if bad:
             for b in bad[:15]:
                 print(f"  ✖ {b}")
-            raise SystemExit("定稿模式：覆核紀錄的採用結論與簡報內容不一致，未存檔。"
-                             "請讓總表寫法與 覆核紀錄.yaml 的採用結論一致")
+            raise SystemExit("定稿模式：覆核紀錄的採用結論沒有寫在總表對應那一列，未存檔。"
+                             "請在 覆核紀錄.yaml 填「總表項目」，並讓總表該列寫法與採用結論一致")
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
     _write_sha(_out)

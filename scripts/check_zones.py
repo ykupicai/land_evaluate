@@ -227,11 +227,21 @@ def check_date(st: str) -> str:
     標為版本者（緊前「版／版本」或緊後「版」，例「原文版本2025-01-01」「依 2025-01-01 版原文」）、
     無效日曆日、前後接數字（12026-01-01）。民國日期多半是所依原文的版本日，一律不當核對日期。
     多個合格日期取最晚者（後補的覆核日）；沒有合格者標「未載」（寧可未載，不可填錯）。
-    ⚠ 規則庫實際寫法常把日期放在獨立分句（「原文逐點抄錄，2026-07-29；」），故不要求同分句。"""
+    ⚠ 規則庫實際寫法常把日期放在獨立分句（「原文逐點抄錄，2026-07-29；」），故不要求同分句。
+
+    2026-12-01 Codex 第四輪 R4-3／R4-4 補強：
+      ‧ 否定說法（未核對、尚未核對、待覆核…）不算核對動作；
+      ‧ 排除非核對日期：緊前「版本／修正日期／公布／發布／生效／提供／收到」（可帶冒號），或緊後接
+        「版／提供／收到／公布／發布／修正／生效」；
+      ‧ 同分句有核對動作字的日期優先，沒有才退而取其他合格日期；
+      ‧ 連寫區間「2026-08-06/08-07」展開為兩個日期（取較晚者）。"""
     import datetime as _dt
-    if not _CHECK_WORD.search(st):
+    st = re.sub(r"(20\d{2})([.\-/])(\d{1,2})\2(\d{1,2})/(\d{1,2})\2(\d{1,2})(?!\d)",
+                r"\1\2\3\2\4、\1\2\5\2\6", st)
+    positive = re.sub(r"(尚未|未|待|仍須|須)(核對|覆核|查核|校對)", "", st)
+    if not _CHECK_WORD.search(positive):
         return "未載"
-    found = []
+    strong, weak = [], []
     for m in _AD_DATE.finditer(st):
         y = int(m[1]); mo = int(m[2] or m[4]); d = int(m[3] or m[5])
         try:
@@ -241,9 +251,12 @@ def check_date(st: str) -> str:
         start = max((x.end() for x in _SEG_END.finditer(st, 0, m.start())), default=0)
         nxt = _SEG_END.search(st, m.end())
         before, after = st[start:m.start()], st[m.end():nxt.start() if nxt else len(st)]
-        if re.search(r"版本?\s*$", before) or after.lstrip().startswith("版"):
+        if re.search(r"(版本?|修正(日期)?|公布(日期)?|發布(日期)?|生效(日期)?|提供|收到)\s*[:：]?\s*$", before) \
+                or re.match(r"\s*(版|提供|收到|公布|發布|修正|生效)", after):
             continue
-        found.append(dt)
+        seg = re.sub(r"(尚未|未|待|仍須|須)(核對|覆核|查核|校對)", "", before + after)
+        (strong if _CHECK_WORD.search(seg) else weak).append(dt)
+    found = strong or weak
     return max(found).isoformat() if found else "未載"
 
 

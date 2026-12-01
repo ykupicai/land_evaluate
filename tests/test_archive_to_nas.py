@@ -160,3 +160,17 @@ def test_dedup_records_existing_nas_path(tmp_path):
     old = _mk(case, "03_評估成果/方案A_評估簡報.pptx", b"deck")
     acts, stat = A.build_plan(s, case)
     assert acts == [] and stat["_dup_map"] == {s / "評估簡報.pptx": old}
+
+
+def test_dedup_path_follows_same_batch_move(tmp_path):
+    # Codex 第四輪 R4-7：b 與 NAS 舊 a 相同，但同批 a 較新、舊 a 被移到 05 → b 要指向 05 那份
+    import os
+    import time
+    case = tmp_path / "nas_case"
+    old = _mk(case, "03_評估成果/a.pptx", b"old")
+    os.utime(old, (time.time() - 1000, time.time() - 1000))
+    s = tmp_path / "outputs" / "case"
+    _mk(s, "a.pptx", b"new"); _mk(s, "b.pptx", b"old")
+    acts, stat = A.build_plan(s, case)
+    assert ("舊版移05", old, case / "05_評估歷程" / "a.pptx") in acts
+    assert stat["_dup_map"] == {s / "b.pptx": case / "05_評估歷程" / "a.pptx"}

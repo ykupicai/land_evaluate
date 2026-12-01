@@ -6,7 +6,9 @@
 NGIS 未查或資料有問題、涉及地號一律列「須確認」**——寧可多報，不可誤報一致。
 
 輸入：
-  <案>/環敏NGIS.csv（ngis_sensitive.py 產出；「（54 項均無套疊）」列＝該案場查詢完成且零命中）
+  <案>/環敏NGIS.csv（ngis_sensitive.py 產出；「（54 項均無套疊）」列＝該案場零命中）
+  <案>/環敏NGIS.json（其「查詢完成」紀錄證明各案場一級、二級全部圖層都查過；舊版產出沒有此紀錄
+                     → 完成狀態不明，未命中項目一律須確認，請重跑 ngis_sensitive.py）
   正式查詢結果 CSV（人工從通知書謄錄；先用 --template 產生待填檔），欄位：
     項目        通知書上的項目名稱（必填，不可重複）
     結果        有／無／免查／另洽／暫緩受理（必填）
@@ -62,31 +64,45 @@ def _level(name: str) -> str:
     return {"1": "一", "2": "二", "3": "三"}.get(m[1], m[1]) if m else ""
 
 
-def load_ngis(rows: list[dict] | None) -> dict:
-    """環敏NGIS.csv 列 → {"狀態": 已查／未查, "圖層": {名稱: 合計面積}}。
-    欄位缺漏、面積非數字／NaN／負數一律 InputError（不可當 0 → 會誤報一致）。"""
+def load_ngis(rows: list[dict] | None, meta: dict | None = None) -> dict:
+    """環敏NGIS.csv 列（＋環敏NGIS.json）→ {"狀態": 已查／完成狀態不明／未查, "圖層": {名稱: 合計面積}, "說明"}。
+
+    欄位缺漏、面積非數字／NaN／負數一律 InputError；零命中占位列也要驗面積且須為 0。
+    「已查」須有 環敏NGIS.json 的「查詢完成」紀錄，且其案場與 CSV 案場完全一致（Codex 第四輪 R4-1：
+    原本只要 CSV 有一列就當全部圖層查過，分不出漏查、失敗或截斷）。沒有紀錄（舊版產出）或案場對不上
+    → 「完成狀態不明」：未命中不能證明零命中，相關項目一律須確認。"""
     if rows is None:
-        return {"狀態": "未查", "圖層": {}}
+        return {"狀態": "未查", "圖層": {}, "說明": "無環敏NGIS.csv"}
     if not rows:
         raise InputError("環敏NGIS.csv 沒有任何列（ngis_sensitive.py 零命中也會寫一列占位），視為查詢未完成")
     miss = {"圖層名稱", "重疊面積_m2"} - set(rows[0])
     if miss:
         raise InputError(f"環敏NGIS.csv 缺欄位：{sorted(miss)}")
-    layers = {}
+    layers, sites = {}, set()
     for i, r in enumerate(rows, 2):
         n = (r.get("圖層名稱") or "").strip()
         if not n:
             raise InputError(f"環敏NGIS.csv 第 {i} 列圖層名稱空白")
-        if n == ZERO_ROW:
-            continue
+        sites.add((r.get("案場") or "").strip())
         try:
             a = float(r.get("重疊面積_m2"))
         except (TypeError, ValueError):
             raise InputError(f"環敏NGIS.csv 第 {i} 列面積不是數字：{r.get('重疊面積_m2')!r}") from None
         if not math.isfinite(a) or a < 0:
             raise InputError(f"環敏NGIS.csv 第 {i} 列面積不合理：{a}")
+        if n == ZERO_ROW:
+            if a != 0:
+                raise InputError(f"環敏NGIS.csv 第 {i} 列為零命中占位列，面積卻是 {a}")
+            continue
         layers[n] = layers.get(n, 0.0) + a
-    return {"狀態": "已查", "圖層": layers}
+    done = (meta or {}).get("查詢完成") if isinstance(meta, dict) else None
+    if not isinstance(done, dict) or not done.get("案場"):
+        return {"狀態": "完成狀態不明", "圖層": layers,
+                "說明": "環敏NGIS.json 無「查詢完成」紀錄（舊版產出），請重跑 ngis_sensitive.py"}
+    if set(map(str, done["案場"])) != sites:
+        return {"狀態": "完成狀態不明", "圖層": layers,
+                "說明": f"查詢完成紀錄的案場 {sorted(map(str, done['案場']))} 與 CSV 案場 {sorted(sites)} 不一致"}
+    return {"狀態": "已查", "圖層": layers, "說明": ""}
 
 
 def match_layers(item: dict, layers: dict) -> tuple[list[str], list[str], list[str]]:
@@ -137,11 +153,12 @@ def validate(formal: list[dict]) -> None:
         raise InputError(f"正式查詢結果項目重複：{dup}")
 
 
-def reconcile(formal: list[dict], ngis_rows: list[dict] | None) -> list[dict]:
-    """純函式：逐項對帳。ngis_rows=None 表示 NGIS 未查（環敏NGIS.csv 不存在）。"""
+def reconcile(formal: list[dict], ngis_rows: list[dict] | None, ngis_meta: dict | None = None) -> list[dict]:
+    """純函式：逐項對帳。ngis_rows=None 表示 NGIS 未查；ngis_meta＝環敏NGIS.json 內容（判斷查詢是否完成）。"""
     validate(formal)
-    ng = load_ngis(ngis_rows)
+    ng = load_ngis(ngis_rows, ngis_meta)
     layers, queried = ng["圖層"], ng["狀態"] == "已查"
+    unknown = ng["狀態"] == "完成狀態不明"
     used, out = set(), []
     for it in formal:
         res = it["結果"].strip()
@@ -151,15 +168,17 @@ def reconcile(formal: list[dict], ngis_rows: list[dict] | None) -> list[dict]:
         note = (it.get("備註") or "").strip()
         parcels = (it.get("涉及地號") or "").strip()
         reasons = []
-        if not queried:
+        if ng["狀態"] == "未查":
             reasons.append("NGIS 未查（無環敏NGIS.csv），無法對帳")
+        if unknown and not hit:
+            reasons.append(f"NGIS 查詢完成狀態不明，未命中不能證明零命中（{ng['說明']}）")
         if res in ("另洽", "暫緩受理"):
             reasons.append("另洽／暫緩待查")
         if near:
             reasons.append(f"名稱僅近似 NGIS 圖層（{'、'.join(near)}），請在 NGIS圖層 欄確認對應")
         if missing:
             reasons.append(f"手動指定圖層不在 NGIS 命中清單（{'、'.join(missing)}）：零命中或名稱錯字，須確認")
-        if queried and not near:
+        if (queried or unknown) and not near:
             if res == "有" and not hit:
                 reasons.append("正式有、NGIS 未命中")
             if res in ("無", "免查") and hit:
@@ -171,7 +190,7 @@ def reconcile(formal: list[dict], ngis_rows: list[dict] | None) -> list[dict]:
         out.append({"項目": it["項目"].strip(), "正式結果": res, "涉及地號": parcels,
                     "查復機關": (it.get("查復機關") or "").strip(), "正式備註": note,
                     "對應NGIS圖層": "、".join(exact) or ("（僅近似：" + "、".join(near) + "）" if near else "（未對應）"),
-                    "NGIS重疊面積_m2": round(sum(layers[m] for m in exact), 2) if queried else "",
+                    "NGIS重疊面積_m2": round(sum(layers[m] for m in exact), 2) if ng["狀態"] != "未查" else "",
                     "地號範圍": "未對帳（圖層層級整案合計，不能證明同一筆地）",
                     "對帳結果": "；".join(reasons) if reasons else "一致",
                     "須確認": "是" if reasons else ""})
@@ -199,6 +218,12 @@ def main(argv=None) -> int:
     case = Path(a.case) if Path(a.case).is_dir() else REPO / "outputs" / a.case
     ngis_p = case / "環敏NGIS.csv"
     ngis_rows = _read(ngis_p) if ngis_p.exists() else None
+    meta_p = case / "環敏NGIS.json"
+    try:
+        import json
+        ngis_meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else None
+    except (OSError, ValueError):
+        ngis_meta = None
     if a.template:
         try:
             layers = load_ngis(ngis_rows)["圖層"]
@@ -218,7 +243,7 @@ def main(argv=None) -> int:
     if ngis_rows is None:
         print(f"[環敏對帳] ⚠ 找不到 {ngis_p}，NGIS 視為未查，全部項目列須確認")
     try:
-        rows = reconcile(_read(Path(a.formal)), ngis_rows)
+        rows = reconcile(_read(Path(a.formal)), ngis_rows, ngis_meta)
     except (InputError, OSError, KeyError) as e:
         print(f"[環敏對帳] 輸入錯誤：{e}"); return 3
     out = case / "環敏對帳.csv"

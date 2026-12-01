@@ -218,7 +218,9 @@ def build_plan(src: Path, case: Path, sub: str = ""):
         acts.append(("複製", f, to)); stat["複製"] += 1
     stat["不入案(工作檔)"] = len(files) - len(keep)
     stat["_gis_sub"] = gis_sub
-    stat["_dup_map"] = dup_map              # 來源 → 案內既有相同檔（去重略過者）
+    # 去重對照要套用同批的「舊版移05」（Codex 第四輪 R4-7）：既有相同檔若被移走，記它的新位置
+    moves = {old: new for a_, old, new in acts if a_ == "舊版移05"}
+    stat["_dup_map"] = {f: moves.get(p, p) for f, p in dup_map.items()}   # 來源 → 案內既有相同檔的最終位置
     return acts, stat
 
 
@@ -391,8 +393,8 @@ def main(argv=None) -> int:
     bad = 0
     # 簡報來源檔名 → NAS 上**驗證過**的實際位置（相對案件資料夾）：去重略過者記既有檔，
     # 複製成功者記實際目的檔（含方案前綴／尾碼），MD5 不符者記「未歸檔」（Codex 第三輪 N9）
-    dest_names = {f.name: str(p.relative_to(case)) for f, p in stat["_dup_map"].items()
-                  if f.suffix.lower() == ".pptx"}
+    dup_decks = {f: p for f, p in stat["_dup_map"].items() if f.suffix.lower() == ".pptx"}
+    dest_names = {}
     for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:
         y.parent.mkdir(parents=True, exist_ok=True)
         if y.exists():
@@ -407,6 +409,10 @@ def main(argv=None) -> int:
             x.unlink()
         elif x.suffix.lower() == ".pptx":
             dest_names[x.name] = str(y.relative_to(case))
+    # 去重略過的簡報：搬移完成後重新驗證既有檔仍在且內容相同，才記它的位置
+    for f, p in dup_decks.items():
+        dest_names[f.name] = (str(p.relative_to(case)) if p.exists() and md5(p) == md5(f)
+                              else "（未確認：案內相同檔已移動或內容不同，請人工核對）")
     if states:   # 依方案分檔、只附加不覆寫，第二方案不會蓋掉第一方案的紀錄
         note = case / "00_案件索引" / "產線工作檔" / note_name
         note.parent.mkdir(parents=True, exist_ok=True)

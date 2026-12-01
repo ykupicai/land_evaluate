@@ -266,16 +266,25 @@ def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
     sha = deck._short_sha(str(tmp_path / '禁止事由檢核.json'))
     (tmp_path / '覆核紀錄.yaml').write_text(
         f'軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 國防部函○○號\n'
-        f'  採用結論: 經國防部函復不在禁限建範圍\n  檢核檔雜湊: {sha}\n'
+        f'  總表項目: 軍事禁限建\n  採用結論: 經國防部函復不在禁限建範圍\n  檢核檔雜湊: {sha}\n'
         f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n'
-        f'  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
-    # 簽認齊全但總表沒寫採用結論 → 定稿仍擋（Codex 第三輪 N5）
-    deck.init(str(tmp_path), 'f.pptx', final=True)
-    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
-    with pytest.raises(SystemExit, match='採用結論'):
-        deck.save()
-    deck.init(str(tmp_path), 'f.pptx', final=True)
-    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '總表：經國防部函復不在禁限建範圍')
+        f'  總表項目: 營區距離\n  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
+
+    def table_deck(rows):
+        deck.init(str(tmp_path), 'f.pptx', final=True)
+        s = deck.new()
+        t = s.shapes.add_table(len(rows), 2, 0, 0, Inches(6), Inches(2)).table
+        for i, (a, b) in enumerate(rows):
+            t.cell(i, 0).text, t.cell(i, 1).text = a, b
+
+    # 簽認齊全但總表沒寫採用結論 → 擋（N5）；結論寫在別列 → 擋；「不適用」那筆缺席 → 也擋（R4-2）
+    for rows in ([('封面', '')],
+                 [('軍事禁限建', '待查'), ('其他', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')],
+                 [('軍事禁限建', '經國防部函復不在禁限建範圍')]):
+        table_deck(rows)
+        with pytest.raises(SystemExit, match='總表'):
+            deck.save()
+    table_deck([('軍事禁限建', '經國防部函復不在禁限建範圍'), ('營區距離', '周邊無營區')])
     deck.save()
     assert (tmp_path / 'f.pptx').exists()
 
@@ -324,9 +333,35 @@ def test_overwrite_guard_independent_of_dump_and_unknown_without_records(tmp_pat
     with pytest.raises(SystemExit, match='完整檔案雜湊'):
         deck.init(str(tmp_path), 'g.pptx')
     (tmp_path / 'g.pptx.sha256.json').unlink()
-    with pytest.raises(SystemExit, match='沒有任何產出紀錄'):
+    with pytest.raises(SystemExit, match='沒有完整檔案雜湊紀錄'):
         deck.init(str(tmp_path), 'g.pptx')
     deck.init(str(tmp_path), 'g.pptx', force=True)                             # 明示 force 才放行
+
+
+def test_dump_only_old_deck_is_blocked(tmp_path):
+    """R4-5：只剩舊式版面指紋（無完整雜湊）時，改字級比對不出 → 一律擋，要人工確認後 force。"""
+    from pptx.util import Pt
+    deck.init(str(tmp_path), 'o.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    (tmp_path / 'o.pptx.sha256.json').unlink()
+    p = tmp_path / 'o.pptx'
+    prs = Presentation(p)
+    prs.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].font.size = Pt(40)
+    prs.save(p)
+    assert deck._dump_pptx(str(p)) == (tmp_path / 'o.pptx.dump.txt').read_text(encoding='utf-8')  # 舊指紋比不出
+    with pytest.raises(SystemExit, match='只有舊式版面指紋'):
+        deck.init(str(tmp_path), 'o.pptx')
+
+
+def test_deck_state_no_content_baseline_is_unknown(tmp_path):
+    """R4-6：產出時沒有 build_deck.py（雜湊為空），之後才出現的內容檔不能宣稱一致。"""
+    deck.init(str(tmp_path), 'n.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    (tmp_path / 'build_deck.py').write_text('# 後補\n', encoding='utf-8')
+    st, why = deck.deck_state(str(tmp_path / 'n.pptx'))
+    assert st == '無法確認' and '沒有記錄內容檔雜湊' in why
 
 
 def test_deck_state_separates_content_file_and_dependencies(tmp_path):

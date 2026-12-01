@@ -34,6 +34,13 @@ def test_source_trace_url_date_and_cache_version(tmp_path):
     assert cz.check_date("115.03.20 原文；2026/12/01 核對") == "2026-12-01"
     assert cz.check_date("已核對(FL014304 原文逐點抄錄，2026-07-29；第一~十一點)") == "2026-07-29"
     assert cz.check_date("使用者 2026-11-12 提供") == "未載"                  # 無核對動作字
+    # Codex 第四輪 R4-3：提供日、否定、修正日、版本冒號
+    assert cz.check_date("已核對，2026-11-20逐字核對；使用者2026-12-01提供") == "2026-11-20"
+    assert cz.check_date("未核對，2026-12-01收到") == "未載"
+    assert cz.check_date("已核對原文（修正日期2026-11-01），2026-10-01核對") == "2026-10-01"
+    assert cz.check_date("原文版本：2025-01-01；已核對") == "未載"
+    # R4-4：連寫區間
+    assert cz.check_date("已核對(GL001127，2026-08-06/08-07，新化案)") == "2026-08-07"
     v = tmp_path / ".版本.txt"
     v.write_text("來源：X\nMD5：abc\n規則數：397\n同步時間：2026-12-01 10:43\n", encoding="utf-8")
     assert cz.cache_version(str(v)) == "同步 2026-12-01 10:43／MD5 abc／397 條"
