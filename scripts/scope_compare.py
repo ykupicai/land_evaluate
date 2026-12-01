@@ -78,10 +78,15 @@ def read_set(path: str) -> list[tuple[str, str]]:
 
 
 def validate(sets: dict[str, list[tuple[str, str]]]) -> None:
-    """比對前檢查：至少兩份、每份至少一筆有效地號、地號格式合格。不合格拋 InputError。"""
+    """比對前檢查：至少兩份、每份至少一筆有效地號、**每一列都要有地號**、地號格式合格。不合格拋 InputError。
+    （Codex 第三輪 N4：原本只檢查「至少一筆非空」，混在其中的空地號列會被靜默丟掉、照樣判一致。）"""
     if len(sets) < 2:
         raise InputError("至少要兩份不同來源才能比對")
     for name, rows in sets.items():
+        blank = [i for i, (_, ln) in enumerate(rows, 1) if not ln]
+        if blank and len(blank) < len(rows):
+            raise InputError(f"「{name}」第 {blank[:10]} 筆（資料列序）地號空白，共 {len(blank)} 筆；"
+                             "請補齊或自來源刪除該列後再比對，不可略過")
         bad = [ln for _, ln in rows if ln and not LANDNO_RE.match(ln)]
         if bad:
             raise InputError(f"「{name}」有 {len(bad)} 筆地號格式不合（例：{bad[:3]}），"

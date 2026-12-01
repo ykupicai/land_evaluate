@@ -215,7 +215,36 @@ def cache_version(path=None) -> str:
 
 
 _ROC_DATE = re.compile(r"(?<!\d)(1\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})(?!\d)")
-_AD_DATE = re.compile(r"(20\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})")
+_AD_DATE = re.compile(r"(?<![\d.\-/])(20\d{2})(?:[.\-/](\d{1,2})[.\-/](\d{1,2})|年(\d{1,2})月(\d{1,2})日)(?![\d.\-/])")
+_SEG_END = re.compile(r"[，,；;）)。\n]")
+_CHECK_WORD = re.compile(r"核對|逐點核|逐字|逐條|抄錄|查核|校對|覆核|重讀相符")
+
+
+def check_date(st: str) -> str:
+    """核對狀態文字 → 核對日期（YYYY-MM-DD）或「未載」（Codex 第三輪 N6）。
+
+    文字須含核對動作字（已核對／逐點核／逐字／抄錄…），否則一律未載。候選＝西元日期，排除：
+    標為版本者（緊前「版／版本」或緊後「版」，例「原文版本2025-01-01」「依 2025-01-01 版原文」）、
+    無效日曆日、前後接數字（12026-01-01）。民國日期多半是所依原文的版本日，一律不當核對日期。
+    多個合格日期取最晚者（後補的覆核日）；沒有合格者標「未載」（寧可未載，不可填錯）。
+    ⚠ 規則庫實際寫法常把日期放在獨立分句（「原文逐點抄錄，2026-07-29；」），故不要求同分句。"""
+    import datetime as _dt
+    if not _CHECK_WORD.search(st):
+        return "未載"
+    found = []
+    for m in _AD_DATE.finditer(st):
+        y = int(m[1]); mo = int(m[2] or m[4]); d = int(m[3] or m[5])
+        try:
+            dt = _dt.date(y, mo, d)
+        except ValueError:
+            continue
+        start = max((x.end() for x in _SEG_END.finditer(st, 0, m.start())), default=0)
+        nxt = _SEG_END.search(st, m.end())
+        before, after = st[start:m.start()], st[m.end():nxt.start() if nxt else len(st)]
+        if re.search(r"版本?\s*$", before) or after.lstrip().startswith("版"):
+            continue
+        found.append(dt)
+    return max(found).isoformat() if found else "未載"
 
 
 def source_trace(info: dict) -> dict:
@@ -229,10 +258,7 @@ def source_trace(info: dict) -> dict:
     code = info.get("法規代碼", "")
     url = f"https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode={code}" if re.fullmatch(r"[A-Z]\d{7}", code) else ""
     m = re.search(r"[（(](.+)[）)]", st)
-    # 核對日期只採西元日期：核對狀態裡的民國日期多半是所依原文的版本日（如「115.03.20 原文」），
-    # 不是核對動作的日期，不可混為一談，另列「文中版本日」
-    d = _AD_DATE.search(st)
-    date = f"{int(d[1]):04d}-{int(d[2]):02d}-{int(d[3]):02d}" if d else "未載"
+    date = check_date(st)
     r = _ROC_DATE.search(st)
     roc = f"民國{int(r[1])}.{int(r[2]):02d}.{int(r[3]):02d}" if r else ""
     return {"官方網址": url, "官方來源": (m[1] if m else "").strip()[:80], "核對日期": date, "文中版本日": roc}

@@ -25,6 +25,15 @@ def test_source_trace_url_date_and_cache_version(tmp_path):
     t = cz.source_trace({"法規代碼": "FL014304", "核對狀態": "已核對(全國法規資料庫全文，2026-11-20 TN 逐字)"})
     assert t["官方網址"] == "" and t["核對日期"] == "2026-11-20"
     assert cz.source_trace({"法規代碼": "GL000316", "核對狀態": "已核對(全國法規資料庫逐條抄錄)"})["核對日期"] == "未載"
+    # Codex 第三輪 N6：原文版本日不可當核對日、無效日期與數字黏連不收、中文年月日可讀
+    assert cz.check_date("原文版本2025-01-01，2026-12-01核對") == "2026-12-01"
+    assert cz.check_date("2026-13-40 核對") == "未載"
+    assert cz.check_date("12026-01-01 核對") == "未載"
+    assert cz.check_date("2026年11月20日逐字核對") == "2026-11-20"
+    assert cz.check_date("依 2025-01-01 版原文") == "未載"
+    assert cz.check_date("115.03.20 原文；2026/12/01 核對") == "2026-12-01"
+    assert cz.check_date("已核對(FL014304 原文逐點抄錄，2026-07-29；第一~十一點)") == "2026-07-29"
+    assert cz.check_date("使用者 2026-11-12 提供") == "未載"                  # 無核對動作字
     v = tmp_path / ".版本.txt"
     v.write_text("來源：X\nMD5：abc\n規則數：397\n同步時間：2026-12-01 10:43\n", encoding="utf-8")
     assert cz.cache_version(str(v)) == "同步 2026-12-01 10:43／MD5 abc／397 條"

@@ -57,6 +57,7 @@ def test_tuple_key_avoids_concatenation_collision():
     ({"甲": [], "乙": [("A段", "1")]}, "沒有任何有效地號"),
     ({"甲": [("A段", "")], "乙": [("A段", "")]}, "沒有任何有效地號"),
     ({"甲": [("A段", "nan地號")], "乙": [("A段", "1")]}, "格式不合"),
+    ({"甲": [("A段", "1"), ("A段", "")], "乙": [("A段", "1")]}, "地號空白"),   # Codex 第三輪 N4
 ])
 def test_bad_input_rejected(sets, msg):
     with pytest.raises(sc.InputError, match=msg):

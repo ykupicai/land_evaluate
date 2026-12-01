@@ -85,6 +85,9 @@ def main():
     ap.add_argument("--download", action="store_true",
                     help="先線上下載最新 PDF（POST ExportPdfAll，免登入）再解析")
     ap.add_argument("--out", default=str(CONFIG / "環敏應免查範圍.json"))
+    ap.add_argument("--prune", action="store_true",
+                    help="解析成功且無空列時，刪除 config/ 內其他版本的 PDF（每月排程用，2026-12-01 使用者定案）")
+    ap.add_argument("--log", default=None, help="附加執行紀錄到此 md 檔（排程用）")
     a = ap.parse_args()
 
     if a.download:
@@ -109,6 +112,25 @@ def main():
         print("所有項目皆有行政區清單（無空列）。")
     print(f"→ {a.out}")
     print("提醒：改動後跑 `pytest tests/test_exempt_prescreen.py`。")
+
+    removed = []
+    if a.prune:
+        if empty:
+            print("⚠ 解析有空列，保留舊版 PDF 不刪（--prune 略過）")
+        else:
+            for old in CONFIG.glob("環敏應免查範圍_*.pdf"):
+                if old.resolve() != pdf.resolve():
+                    old.unlink()
+                    removed.append(old.name)
+            print(f"已刪除舊版 PDF：{removed or '無'}")
+    if a.log:
+        from datetime import datetime  # noqa: PLC0415
+        lp = Path(a.log)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        with open(lp, "a", encoding="utf-8") as fh:
+            fh.write(f"- {datetime.now():%Y-%m-%d %H:%M}　{pdf.name}（版本 {result['version']}、"
+                     f"{result['n_items']} 項）" + (f"⚠ {len(empty)} 項空列，舊版保留" if empty else "")
+                     + (f"；刪除舊版 {'、'.join(removed)}" if removed else "") + "\n")
 
 
 if __name__ == "__main__":

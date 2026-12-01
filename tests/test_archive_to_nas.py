@@ -146,5 +146,17 @@ def test_states_unknown_cases(tmp_path):
 
 
 def test_states_no_deck_script(tmp_path):
-    (tmp_path / "x.pptx").write_bytes(b"")
+    # Codex 第三輪 N8：有簡報沒內容檔要列「無法確認」，不可用空清單代表沒事；兩者都沒有才是空清單
     assert A.deck_states(tmp_path) == []
+    (tmp_path / "x.pptx").write_bytes(b"")
+    assert [(n, s) for n, s, _ in A.deck_states(tmp_path)] == [("x.pptx", "無法確認")]
+
+
+def test_dedup_records_existing_nas_path(tmp_path):
+    # Codex 第三輪 N9：案內已有相同內容（不同檔名）時，說明要指向既有檔的實際位置
+    s = tmp_path / "outputs" / "case"
+    _mk(s, "評估簡報.pptx", b"deck")
+    case = tmp_path / "nas_case"
+    old = _mk(case, "03_評估成果/方案A_評估簡報.pptx", b"deck")
+    acts, stat = A.build_plan(s, case)
+    assert acts == [] and stat["_dup_map"] == {s / "評估簡報.pptx": old}

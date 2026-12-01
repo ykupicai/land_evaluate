@@ -202,31 +202,58 @@ def _sha256(path) -> str:
     return h.hexdigest()
 
 
+_assets: dict = {}            # pic() 實際放進簡報的圖檔：相對案件資料夾路徑 → 絕對路徑
+
+
 def deck_state(pptx_path: str) -> tuple[str, str]:
-    """簡報定稿狀態 → (狀態, 說明)。狀態：
-    「已修改」＝檔案雜湊與產出時不同（人工修改或另存），內容檔不可重產；
-    「未偵測到變動」＝雜湊相同，但未經重建比對，不等於已驗證可重產；
-    「無法確認」＝沒有產出紀錄（舊案只有 .dump.txt 或都沒有）。"""
+    """簡報定稿狀態 → (狀態, 說明)。狀態只描述**簡報檔本身與內容檔**：
+    「已修改」＝簡報檔雜湊與產出時不同（人工修改或另存），內容檔不可重產；
+    「內容檔已變更」＝簡報未變，但 build_deck.py 產出後又被改，重跑結果會與現簡報不同（不是人工改簡報）；
+    「未偵測到變動」＝簡報與內容檔都與產出時一致，但未經重建比對，不等於已驗證可重產；
+    「無法確認」＝沒有產出紀錄、紀錄讀不出，或內容檔已不存在。
+    說明另列建置依賴（引擎 deck_layout.py、圖檔）是否與產出時相同（Codex 第三輪 N8）。"""
     import json as _json
     meta = pptx_path + ".sha256.json"
     if not os.path.exists(meta):
         return "無法確認", "沒有產出雜湊紀錄（2026-12-01 前產出，或非由 deck_layout 產出）"
-    rec = _json.loads(io.open(meta, encoding="utf-8").read())
+    try:
+        rec = _json.loads(io.open(meta, encoding="utf-8").read())
+    except Exception as e:  # noqa: BLE001
+        return "無法確認", f"產出雜湊紀錄讀不出（{e}）"
     if _sha256(pptx_path) != rec.get("pptx_sha256"):
         return "已修改", "簡報檔雜湊與產出時不同（人工修改或另存），內容檔已落後"
-    deck = os.path.join(os.path.dirname(pptx_path), "build_deck.py")
-    if os.path.exists(deck) and rec.get("build_deck_sha256") and _sha256(deck) != rec["build_deck_sha256"]:
-        return "已修改", "build_deck.py 在產出後又被修改，與簡報檔不同步"
-    return "未偵測到變動", "簡報與產出時一致；未經重建比對，不等於已驗證可重產"
+    here = os.path.dirname(pptx_path)
+    deps = []
+    if _sha256(__file__) != rec.get("deck_layout_sha256"):
+        deps.append("引擎 deck_layout.py 已更新")
+    if "assets" not in rec:
+        deps.append("產出時未記錄圖檔清單")
+    for rel, sha in (rec.get("assets") or {}).items():
+        p = os.path.join(here, rel)
+        if not os.path.exists(p):
+            deps.append(f"圖檔遺失：{rel}")
+        elif _sha256(p) != sha:
+            deps.append(f"圖檔已更新：{rel}")
+    dep_note = ("；建置依賴與產出時不同：" + "、".join(deps[:8])) if deps else "；引擎與圖檔與產出時相同"
+    deck = os.path.join(here, "build_deck.py")
+    if not os.path.exists(deck):
+        return "無法確認", "內容檔 build_deck.py 不存在，無法重產" + dep_note
+    if rec.get("build_deck_sha256") and _sha256(deck) != rec["build_deck_sha256"]:
+        return "內容檔已變更", ("build_deck.py 在產出後被修改；簡報檔本身未變動，"
+                              "重跑會得到與現簡報不同的結果" + dep_note)
+    return "未偵測到變動", "簡報與內容檔與產出時一致" + dep_note + "；未經重建比對，不等於已驗證可重產"
 
 
 def _write_sha(out_path: str):
     import json as _json
     from datetime import datetime
-    deck = os.path.join(os.path.dirname(out_path), "build_deck.py")
+    here = os.path.dirname(out_path)
+    deck = os.path.join(here, "build_deck.py")
     rec = {"pptx_sha256": _sha256(out_path),
            "build_deck_sha256": _sha256(deck) if os.path.exists(deck) else "",
            "deck_layout_sha256": _sha256(__file__),
+           "assets": {os.path.relpath(p, here).replace("\\", "/"): _sha256(p)
+                      for p in sorted(set(_assets.values())) if os.path.exists(p)},
            "產出時間": datetime.now().isoformat(timespec="seconds")}
     io.open(out_path + ".sha256.json", "w", encoding="utf-8").write(
         _json.dumps(rec, ensure_ascii=False, indent=1))
@@ -240,32 +267,105 @@ REVIEW_FILE = "覆核紀錄.yaml"
 _final = False
 
 
-def pending_reviews(case_dir: str) -> list[str]:
-    """回傳尚未完成覆核的項目名稱（純函式＋讀檔，可單測）。"""
+CZ_FILE, ENV_FILE = "禁止事由檢核.json", "環敏對帳.csv"
+NO_CZ_KEY = "_無禁止事由檢核"
+REVIEW_FIELDS = ("確認人", "日期", "證據", "採用結論")
+
+
+def _short_sha(path) -> str:
+    return _sha256(path)[:12] if os.path.exists(path) else ""
+
+
+def review_items(case_dir: str) -> dict:
+    """須覆核項目 → 來源檔名。來源：禁止事由檢核.json 判定含「函詢／確認」者，
+    以及 環敏對帳.csv 列為須確認者（項目名前綴「環敏：」）。"""
     import json as _json
-    cz = os.path.join(case_dir, "禁止事由檢核.json")
-    if not os.path.exists(cz):
-        return []
-    items = _json.loads(io.open(cz, encoding="utf-8").read())
-    need = [r.get("名稱", "?") for r in items
-            if "函詢" in str(r.get("判定", "")) or "確認" in str(r.get("判定", ""))]
-    rec = {}
+    import csv as _csv
+    out = {}
+    cz = os.path.join(case_dir, CZ_FILE)
+    if os.path.exists(cz):
+        for r in _json.loads(io.open(cz, encoding="utf-8").read()):
+            if "函詢" in str(r.get("判定", "")) or "確認" in str(r.get("判定", "")):
+                out.setdefault(str(r.get("名稱", "?")), CZ_FILE)
+    ev = os.path.join(case_dir, ENV_FILE)
+    if os.path.exists(ev):
+        with io.open(ev, encoding="utf-8-sig", newline="") as fh:
+            for r in _csv.DictReader(fh):
+                if (r.get("須確認") or "").strip():
+                    out.setdefault(f"環敏：{r.get('項目', '?')}", ENV_FILE)
+    return out
+
+
+def _load_review(case_dir: str) -> dict:
     rp = os.path.join(case_dir, REVIEW_FILE)
-    if os.path.exists(rp):
-        import yaml
-        rec = yaml.safe_load(io.open(rp, encoding="utf-8").read()) or {}
-    ok = {k for k, v in rec.items() if isinstance(v, dict)
-          and str(v.get("狀態", "")) in ("已確認", "不適用")
-          and all(v.get(f) is not None and str(v.get(f)).strip() for f in ("確認人", "日期", "證據"))}
-    return [n for n in dict.fromkeys(need) if n not in ok]
+    if not os.path.exists(rp):
+        return {}
+    import yaml
+    rec = yaml.safe_load(io.open(rp, encoding="utf-8").read()) or {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _record_ok(v, src_sha: str) -> bool:
+    return (isinstance(v, dict) and str(v.get("狀態", "")) in ("已確認", "不適用")
+            and all(v.get(f) is not None and str(v.get(f)).strip() for f in REVIEW_FIELDS)
+            and str(v.get("檢核檔雜湊", "")).strip() == src_sha)
+
+
+def pending_reviews(case_dir: str, final: bool = False) -> list[str]:
+    """回傳尚未完成覆核的項目（純函式＋讀檔，可單測）。
+
+    一筆覆核要算完成須同時有：狀態（已確認／不適用）、確認人、日期、證據、採用結論，
+    且「檢核檔雜湊」等於**目前**來源檔（禁止事由檢核.json／環敏對帳.csv）的雜湊前 12 碼——
+    檢核重跑後舊簽認自動失效，要重新確認（Codex 第三輪 N5：覆核須綁定輸入版本）。
+    final=True 時，沒有 禁止事由檢核.json 也算待辦，除非覆核紀錄寫了 `_無禁止事由檢核` 並附確認資料。"""
+    rec = _load_review(case_dir)
+    items = review_items(case_dir)
+    shas = {f: _short_sha(os.path.join(case_dir, f)) for f in (CZ_FILE, ENV_FILE)}
+    out = [n for n, src in items.items() if not _record_ok(rec.get(n), shas[src])]
+    if final and not os.path.exists(os.path.join(case_dir, CZ_FILE)):
+        v = rec.get(NO_CZ_KEY)
+        if not (isinstance(v, dict) and all(str(v.get(f) or "").strip() for f in ("確認人", "日期", "證據"))):
+            out.insert(0, f"（缺 {CZ_FILE}：定稿須有檢核結果，或在 {REVIEW_FILE} 寫 {NO_CZ_KEY} 說明不適用）")
+    return out
+
+
+def conclusions_missing_in_deck(case_dir: str, deck_text: str) -> list[str]:
+    """已確認項目的「採用結論」須原文出現在簡報中（通常是總表那一格），否則列出。"""
+    rec = _load_review(case_dir)
+    bad = []
+    for n in review_items(case_dir):
+        v = rec.get(n)
+        if isinstance(v, dict) and str(v.get("狀態")) == "已確認":
+            c = str(v.get("採用結論") or "").strip()
+            if c and _re.sub(r"\s", "", c) not in _re.sub(r"\s", "", deck_text):
+                bad.append(f"{n}：採用結論「{c[:30]}」未出現在簡報")
+    return bad
 
 
 def _write_review_template(case_dir: str, names: list[str]):
     lines = ["# 覆核紀錄範本：複製到 覆核紀錄.yaml 後逐項填寫。狀態只能填 已確認／不適用；",
-             "# 確認人、日期、證據（函文字號、查詢結果、現勘照片等）必填，採用結論寫總表採用的說法。"]
+             "# 確認人、日期、證據（函文字號、查詢結果、現勘照片等）、採用結論必填；",
+             "# 採用結論須與簡報總表的寫法一字不差（定稿會比對）；檢核檔雜湊已預填，檢核重跑後須重新確認。"]
+    items = review_items(case_dir)
     for n in names:
-        lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  採用結論: "]
+        if n.startswith("（缺"):
+            lines += [f"{NO_CZ_KEY}:", "  確認人: ", "  日期: ", "  證據: "]
+            continue
+        sha = _short_sha(os.path.join(case_dir, items.get(n, CZ_FILE)))
+        lines += [f"{n}:", "  狀態: 待覆核", "  確認人: ", "  日期: ", "  證據: ", "  採用結論: ",
+                  f"  檢核檔雜湊: {sha}"]
     io.open(os.path.join(case_dir, "覆核紀錄_待填.yaml"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+
+
+def _deck_text() -> str:
+    parts = []
+    for s in _prs.slides:
+        for sh in s.shapes:
+            if sh.has_text_frame:
+                parts.append(sh.text_frame.text)
+            if getattr(sh, "has_table", False) and sh.has_table:
+                parts += [c.text for row in sh.table.rows for c in row.cells]
+    return "\n".join(parts)
 
 def _auto_chapter(main, chapter):
     """決定本頁章節字。chapter=None → 自動；字串 → 照用；False → 本頁刻意不放（不登記、不檢查）。"""
@@ -351,27 +451,37 @@ def init(case_dir: str, out_name: str, img_subdir: str = "圖檔_maxmap",
     _missing_pics.clear()      # 每份簡報獨立計算缺圖
     _chapter_log.clear()       # 章節字也每份簡報重新編號
     _page_log.clear()          # 頁碼檢查也每份簡報重新登記
+    _assets.clear()
     out_path = os.path.join(case_dir, out_name)
     fp_path = out_path + ".dump.txt"
-    if not force and os.path.exists(out_path) and os.path.exists(fp_path):
-        try:
-            now = _dump_pptx(out_path)
-            old = io.open(fp_path, encoding="utf-8").read()
-        except Exception:  # noqa: BLE001 — 指紋讀不出來就不擋
-            now = old = None
-        sha_changed = False
-        meta = out_path + ".sha256.json"
+    meta = out_path + ".sha256.json"
+    if not force and os.path.exists(out_path):
+        # 完整雜湊與舊版面指紋各自獨立檢查（Codex 第三輪 N7：原本雜湊檢查包在指紋檔存在的條件內，
+        # 指紋檔遺失時連雜湊都不查）；兩種紀錄都沒有＝無法確認是否手改，也擋下
+        why = []
         if os.path.exists(meta):
-            import json as _json
-            sha_changed = _sha256(out_path) != _json.loads(
-                io.open(meta, encoding="utf-8").read()).get("pptx_sha256")
-        if (now is not None and now != old) or sha_changed:
+            try:
+                import json as _json
+                if _sha256(out_path) != _json.loads(io.open(meta, encoding="utf-8").read()).get("pptx_sha256"):
+                    why.append("完整檔案雜湊與上次產出不同")
+            except Exception as e:  # noqa: BLE001
+                why.append(f"雜湊紀錄讀不出（{e}）")
+        if os.path.exists(fp_path):
+            try:
+                if _dump_pptx(out_path) != io.open(fp_path, encoding="utf-8").read():
+                    why.append("版面指紋與上次產出不同")
+            except Exception as e:  # noqa: BLE001
+                if not os.path.exists(meta):
+                    why.append(f"版面指紋讀不出（{e}）")
+        if not os.path.exists(meta) and not os.path.exists(fp_path):
+            why.append("沒有任何產出紀錄（.sha256.json／.dump.txt），無法確認是否手改")
+        if why:
             raise SystemExit(
-                "★ 磁碟上的簡報與上次腳本輸出不一致——使用者已在 PowerPoint 手改過！\n"
+                "★ 磁碟上的簡報可能已在 PowerPoint 手改過（" + "；".join(why) + "）！\n"
                 "  重建會蓋掉手改。請先：\n"
-                "  1) 用 dump 比對找出手改處，回寫進 build_deck.py\n"
+                "  1) 比對找出手改處，回寫進 build_deck.py\n"
                 "  2) 確認無誤後改用 init(..., force=True) 重建\n"
-                f"  指紋檔：{fp_path}")
+                f"  簡報：{out_path}")
     _here = case_dir
     _img = os.path.join(case_dir, img_subdir)
     _out = os.path.join(case_dir, out_name)
@@ -586,6 +696,7 @@ def pic(slide, name, l, t, w):
         _missing_pics.append((len(_prs.slides._sldIdLst), name))
         tb(slide, l, t, w, Inches(0.4), f"（圖檔缺 {name}）", 12, False, RED)
         return
+    _assets[p] = p
     im = Image.open(p); ratio = im.height / im.width
     slide.shapes.add_picture(p, l, t, width=w, height=Emu(int(w * ratio)))
 
@@ -703,7 +814,7 @@ def save():
             print(f"  ✖ {b}")
         raise SystemExit("章節字（壹/貳/參…）有缺漏或順序錯誤，未存檔。build_deck 不寫 chapter= "
                          "即由引擎依主標自動編號；手寫的請改正或刪掉讓引擎自動給")
-    pend = pending_reviews(_here)
+    pend = pending_reviews(_here, final=_final)
     if pend:
         mark = "✖" if _final else "⚠"
         for n in pend[:15]:
@@ -711,8 +822,16 @@ def save():
         _write_review_template(_here, pend)
         if _final:
             raise SystemExit(f"定稿模式：{len(pend)} 項須函詢／須確認未在 {REVIEW_FILE} 完成覆核"
-                             "（狀態、確認人、日期、證據），未存檔。範本已寫入 覆核紀錄_待填.yaml")
+                             "（狀態、確認人、日期、證據、採用結論、檢核檔雜湊），未存檔。"
+                             "範本已寫入 覆核紀錄_待填.yaml")
         print(f"  （初評稿：{len(pend)} 項待覆核，定稿前須補 {REVIEW_FILE}；範本見 覆核紀錄_待填.yaml）")
+    if _final:
+        bad = conclusions_missing_in_deck(_here, _deck_text())
+        if bad:
+            for b in bad[:15]:
+                print(f"  ✖ {b}")
+            raise SystemExit("定稿模式：覆核紀錄的採用結論與簡報內容不一致，未存檔。"
+                             "請讓總表寫法與 覆核紀錄.yaml 的採用結論一致")
     _prs.save(_out)
     io.open(_out + ".dump.txt", "w", encoding="utf-8").write(_dump_pptx(_out))
     _write_sha(_out)

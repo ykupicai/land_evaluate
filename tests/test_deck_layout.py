@@ -220,6 +220,7 @@ def test_abbreviation_same_block_and_full_name(tmp_path, capsys):
 def test_hash_detects_font_size_change(tmp_path):
     """錯法鎖：舊指紋只記位置與文字，改字級／高度抓不到；改用完整檔案雜湊。"""
     from pptx.util import Pt
+    (tmp_path / 'build_deck.py').write_text('# 內容檔\n', encoding='utf-8')
     deck.init(str(tmp_path), 'h.pptx')
     deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
     deck.save()
@@ -262,11 +263,19 @@ def test_pending_reviews_draft_warns_final_blocks(tmp_path, capsys):
         deck.save()
     assert not (tmp_path / 'f.pptx').exists()
 
+    sha = deck._short_sha(str(tmp_path / '禁止事由檢核.json'))
     (tmp_path / '覆核紀錄.yaml').write_text(
-        '軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 國防部函○○號\n'
-        '營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n', encoding='utf-8')
+        f'軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 國防部函○○號\n'
+        f'  採用結論: 經國防部函復不在禁限建範圍\n  檢核檔雜湊: {sha}\n'
+        f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 現勘照片\n'
+        f'  採用結論: 周邊無營區\n  檢核檔雜湊: {sha}\n', encoding='utf-8')
+    # 簽認齊全但總表沒寫採用結論 → 定稿仍擋（Codex 第三輪 N5）
     deck.init(str(tmp_path), 'f.pptx', final=True)
     deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    with pytest.raises(SystemExit, match='採用結論'):
+        deck.save()
+    deck.init(str(tmp_path), 'f.pptx', final=True)
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '總表：經國防部函復不在禁限建範圍')
     deck.save()
     assert (tmp_path / 'f.pptx').exists()
 
@@ -276,6 +285,69 @@ def test_review_record_missing_evidence_not_accepted(tmp_path):
     (tmp_path / '覆核紀錄.yaml').write_text(
         '軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: \n', encoding='utf-8')
     assert deck.pending_reviews(str(tmp_path)) == ['軍事禁限建地區', '營區200公尺']
+
+
+def test_review_bound_to_check_version_and_env_items(tmp_path):
+    """N5：缺採用結論、檢核重跑（雜湊變了）都不算完成；環敏對帳的須確認也要覆核；定稿缺檢核檔要擋。"""
+    import json
+    _cz_json(tmp_path)
+    old = deck._short_sha(str(tmp_path / '禁止事由檢核.json'))
+    (tmp_path / '覆核紀錄.yaml').write_text(
+        f'軍事禁限建地區:\n  狀態: 已確認\n  確認人: 王\n  日期: 2026-12-01\n  證據: 函\n  檢核檔雜湊: {old}\n'
+        f'營區200公尺:\n  狀態: 不適用\n  確認人: 王\n  日期: 2026-12-01\n  證據: 照片\n'
+        f'  採用結論: 無\n  檢核檔雜湊: {old}\n', encoding='utf-8')
+    assert deck.pending_reviews(str(tmp_path)) == ['軍事禁限建地區']           # 缺採用結論
+    (tmp_path / '禁止事由檢核.json').write_text(json.dumps(
+        [{'名稱': '營區200公尺', '判定': '須函詢'}], ensure_ascii=False), encoding='utf-8')
+    assert deck.pending_reviews(str(tmp_path)) == ['營區200公尺']            # 檢核重跑 → 舊簽認失效
+    (tmp_path / '環敏對帳.csv').write_text('項目,須確認\n公路兩側禁建限建,是\n淹水潛勢,\n', encoding='utf-8-sig')
+    assert '環敏：公路兩側禁建限建' in deck.pending_reviews(str(tmp_path))
+    (tmp_path / '禁止事由檢核.json').unlink()
+    (tmp_path / '環敏對帳.csv').unlink()
+    assert deck.pending_reviews(str(tmp_path)) == []                           # 初評稿不擋
+    assert deck.pending_reviews(str(tmp_path), final=True)[0].startswith('（缺 禁止事由檢核.json')
+
+
+def test_overwrite_guard_independent_of_dump_and_unknown_without_records(tmp_path):
+    """N7：.dump.txt 遺失時仍以完整雜湊擋手改；兩種紀錄都沒有也擋。"""
+    from pptx.util import Pt
+    (tmp_path / 'build_deck.py').write_text('# 內容檔\n', encoding='utf-8')
+    deck.init(str(tmp_path), 'g.pptx')
+    deck.tb(deck.new(), 0, 0, Inches(5), Inches(1), '封面')
+    deck.save()
+    p = tmp_path / 'g.pptx'
+    (tmp_path / 'g.pptx.dump.txt').unlink()
+    deck.init(str(tmp_path), 'g.pptx')                                         # 雜湊相符 → 可重建
+    prs = Presentation(p)
+    prs.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].font.size = Pt(40)
+    prs.save(p)
+    with pytest.raises(SystemExit, match='完整檔案雜湊'):
+        deck.init(str(tmp_path), 'g.pptx')
+    (tmp_path / 'g.pptx.sha256.json').unlink()
+    with pytest.raises(SystemExit, match='沒有任何產出紀錄'):
+        deck.init(str(tmp_path), 'g.pptx')
+    deck.init(str(tmp_path), 'g.pptx', force=True)                             # 明示 force 才放行
+
+
+def test_deck_state_separates_content_file_and_dependencies(tmp_path):
+    """N8：內容檔變更不稱為人工改簡報；內容檔遺失＝無法確認；圖檔變更列在建置依賴。"""
+    from PIL import Image as _I
+    (tmp_path / 'build_deck.py').write_text('# v1\n', encoding='utf-8')
+    (tmp_path / '圖檔_maxmap').mkdir()
+    _I.new('RGB', (40, 30), 'white').save(tmp_path / '圖檔_maxmap' / 'a.png')
+    deck.init(str(tmp_path), 'k.pptx')
+    s = deck.new()
+    deck.pic(s, 'a.png', 0, 0, Inches(3))
+    deck.save()
+    p = str(tmp_path / 'k.pptx')
+    st, why = deck.deck_state(p)
+    assert st == '未偵測到變動' and '引擎與圖檔與產出時相同' in why
+    _I.new('RGB', (40, 30), 'black').save(tmp_path / '圖檔_maxmap' / 'a.png')
+    assert '圖檔已更新' in deck.deck_state(p)[1]
+    (tmp_path / 'build_deck.py').write_text('# v2\n', encoding='utf-8')
+    assert deck.deck_state(p)[0] == '內容檔已變更'
+    (tmp_path / 'build_deck.py').unlink()
+    assert deck.deck_state(p)[0] == '無法確認'
 
 def test_skill_template_passes_all_save_gates(tmp_path):
     """skill 的內容檔範本實際跑一次：頁碼、章節、總表格式、markdown 等存檔檢查全部通過（Codex 複查）。"""

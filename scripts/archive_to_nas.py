@@ -70,13 +70,14 @@ def deck_states(src: Path) -> list:
 
     狀態取自 deck_layout.deck_state（完整檔案雜湊，改字級、高度、圖片都抓得到）：
     「已修改」→ 內容檔不可重產；「未偵測到變動」→ 未經重建比對，不等於已驗證可重產；
-    「無法確認」→ 沒有產出紀錄。有 build_deck.py 卻找不到任何簡報，也列「無法確認」。
-    沒有 build_deck.py（人工製作的簡報）回空清單。"""
+    「內容檔已變更」→ build_deck.py 產出後被改；「無法確認」→ 沒有產出紀錄或內容檔遺失。
+    有 build_deck.py 卻找不到任何簡報，列「無法確認」；有簡報卻沒有 build_deck.py，每份也列「無法確認」
+    （Codex 第三輪 N8：不可用空清單代表沒事）。兩者都沒有才回空清單。"""
+    decks = [p for p in sorted(src.glob("*.pptx")) if not BACKUP.search(p.name) and not p.name.startswith("~$")]
     if not (src / "build_deck.py").exists():
-        return []
+        return [(p.name, "無法確認", "沒有內容檔 build_deck.py（人工製作或內容檔遺失），無法重產") for p in decks]
     sys.path.insert(0, str(REPO / "scripts"))
     from deck_layout import deck_state
-    decks = [p for p in sorted(src.glob("*.pptx")) if not BACKUP.search(p.name) and not p.name.startswith("~$")]
     if not decks:
         return [("（無簡報檔）", "無法確認", "有 build_deck.py 但案件資料夾沒有簡報輸出")]
     out = []
@@ -180,8 +181,9 @@ def build_plan(src: Path, case: Path, sub: str = ""):
                 idx.setdefault(p.stat().st_size, []).append(p)
 
     def dup_anywhere(f):
-        c = idx.get(f.stat().st_size, [])
-        return bool(c) and any(md5(x) == md5(f) for x in c)
+        """案內已有相同內容 → 回那個既有檔的路徑（說明檔要記實際位置，Codex 第三輪 N9）；否則 None。"""
+        h = md5(f)
+        return next((x for x in idx.get(f.stat().st_size, []) if md5(x) == h), None)
 
     gis_sub = sub
     if not gis_sub:
@@ -193,10 +195,11 @@ def build_plan(src: Path, case: Path, sub: str = ""):
     targets = {f: case / classify(src, f, refs, gis_sub) for f in keep}
     clash = {(t.parent, t.stem) for f, t in targets.items()
              if "02_GIS工作" in t.parts and not is_gis_set(f) and t.exists() and md5(t) != md5(f)}
-    acts, stat, seen = [], Counter(), set()
+    acts, stat, seen, dup_map = [], Counter(), set(), {}
     for f in keep:
         to = targets[f]
-        if dup_anywhere(f):
+        if (same := dup_anywhere(f)) is not None:
+            dup_map[f] = same
             stat["已有相同"] += 1; continue
         if sub and not is_gis_set(f) and "00_案件索引" not in to.parts:
             to = to.with_name(f"{sub}_{to.name}")
@@ -215,6 +218,7 @@ def build_plan(src: Path, case: Path, sub: str = ""):
         acts.append(("複製", f, to)); stat["複製"] += 1
     stat["不入案(工作檔)"] = len(files) - len(keep)
     stat["_gis_sub"] = gis_sub
+    stat["_dup_map"] = dup_map              # 來源 → 案內既有相同檔（去重略過者）
     return acts, stat
 
 
@@ -385,18 +389,24 @@ def main(argv=None) -> int:
                   "舊案若無這些檔（早期人工歸檔），仍請以地名／業主名人工確認")
         return 0
     bad = 0
-    dest_names = {}
+    # 簡報來源檔名 → NAS 上**驗證過**的實際位置（相對案件資料夾）：去重略過者記既有檔，
+    # 複製成功者記實際目的檔（含方案前綴／尾碼），MD5 不符者記「未歸檔」（Codex 第三輪 N9）
+    dest_names = {f.name: str(p.relative_to(case)) for f, p in stat["_dup_map"].items()
+                  if f.suffix.lower() == ".pptx"}
     for a_, x, y in [t for t in acts if t[0] == "舊版移05"] + [t for t in acts if t[0] == "複製"]:
         y.parent.mkdir(parents=True, exist_ok=True)
         if y.exists():
             y = y.with_name(f"{y.stem}_2{y.suffix}")
         shutil.copy2(x, y)
         if md5(x) != md5(y):
-            print("  ✖ MD5 不符", y); bad += 1; continue
+            print("  ✖ MD5 不符", y); bad += 1
+            if x.suffix.lower() == ".pptx" and a_ == "複製":
+                dest_names[x.name] = "（未歸檔：複製後 MD5 不符）"
+            continue
         if a_ == "舊版移05":
             x.unlink()
         elif x.suffix.lower() == ".pptx":
-            dest_names[x.name] = y.name
+            dest_names[x.name] = str(y.relative_to(case))
     if states:   # 依方案分檔、只附加不覆寫，第二方案不會蓋掉第一方案的紀錄
         note = case / "00_案件索引" / "產線工作檔" / note_name
         note.parent.mkdir(parents=True, exist_ok=True)
