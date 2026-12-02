@@ -117,10 +117,12 @@ skills 資料夾的 GitHub repo `ykupicai/land_evaluate_skills` **只放本專�
 ⓪ 清冊健檢(parcel-roster-verify，需本人登入)
 ① 取官方地籍 shp(tcdgis-parcels-to-shp，沿用同一次登入)   ①b 環敏平台查詢(需登入，備選②：
      權威背書或正式查復才登入；有平台結果時 env_prescreen 自動對帳)
-⓪c 國土功能分區逐筆查(scripts/nluz_landzone.py，不佔登入；★**一律排在③出圖之前**
-     （2026-12-02 使用者定案；安定管寮段重跑測試先出圖後查詢，圖用本機第一類、簡報寫逐筆第二類，
-     圖文不一致）。run_case 的 maps 步驟已自動先跑（逐筆覆蓋.gpkg 缺或比基地／鄰地 shp 舊才重查）；
-     手動事後補查者，查完要重出國土功能分區圖；
+⓪c 國土功能分區逐筆查(scripts/nluz_landzone.py，不佔登入；★**一律排在擷取圖層（make_maps extract，
+     寫 圖層.gpkg）之前**（2026-12-02 使用者定案；安定管寮段重跑測試先出圖後查詢，圖用本機第一類、
+     簡報寫逐筆第二類，圖文不一致）。⚠ 逐筆覆蓋是在 extract 階段併入 圖層.gpkg，只排在出圖前不夠
+     （同日第一版修正即因此無效）。run_case 的 extract 步驟已自動先跑（逐筆覆蓋.gpkg 缺或比基地／
+     鄰地 shp 舊才重查）；--from maps 時若查詢過期，重查後自動重新擷取。手動事後補查者，
+     查完要 --from extract 重出；
      2026-08-06起自動比對本機面圖層、不同時nluz優先覆蓋出圖，且**依案型決定查不查
      鄰地**——非都市土地案查基地＋出圖範圍內鄰地、都市計畫案只查基地；
      見.claude/rules/出圖上色與分區.md；舊版nluz-landzone-query skill仍可用於

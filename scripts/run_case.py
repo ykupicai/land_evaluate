@@ -435,16 +435,20 @@ def nluz_is_stale(case_dir: Path) -> bool:
     return any(p.stat().st_mtime > ov.stat().st_mtime for p in srcs)
 
 
-def ensure_nluz_before_maps(case_dir: Path, case: str) -> None:
-    """出圖前先跑國土功能分區逐筆查詢（nluz_landzone.py），讓主題圖套用逐筆查得的分區值。
-    查詢失敗不中斷出圖（退回本機面圖層），但印警告。"""
+def ensure_nluz_before_maps(case_dir: Path, case: str) -> bool:
+    """擷取圖層（圖層.gpkg）前先跑國土功能分區逐筆查詢（nluz_landzone.py）。
+    ⚠ 逐筆覆蓋是在 make_maps 的 extract 階段併入 圖層.gpkg，不是出圖階段——
+    所以要排在 extract 之前（2026-12-02 實測：排在 maps 前、extract 後，圖仍是本機值）。
+    回傳 True＝本次有重新查詢且成功（呼叫端若已 extract 過，須重新 extract）。
+    查詢失敗不中斷（退回本機面圖層），但印警告。"""
     if not nluz_is_stale(case_dir):
-        return
+        return False
     ok = _run([QGIS_BAT, REPO / "scripts" / "nluz_landzone.py", "--case", case],
-              label="國土功能分區逐筆查詢（出圖前）", fatal=False)
+              label="國土功能分區逐筆查詢（擷取圖層前）", fatal=False)
     if not ok:
         print("[run_case] 警告：國土功能分區逐筆查詢失敗，國土功能分區圖將退用本機面圖層；"
-              "查詢恢復後請重跑 nluz_landzone.py 再 --from maps", flush=True)
+              "查詢恢復後請重跑 nluz_landzone.py 再 --from extract", flush=True)
+    return bool(ok)
 
 
 def assessment_followups(case_dir: Path) -> list[str]:
@@ -663,15 +667,18 @@ def main():
             _run(["python", "-X", "utf8", REPO / "scripts" / "apply_landno.py", case],
                  label="apply_landno")
         elif s == "extract":
+            ensure_nluz_before_maps(case_dir, case)
             # extract 不豁免 QGIS 崩潰碼；僅當 圖層.gpkg 確實剛寫出才視為收尾崩潰放行
             _run([QGIS_BAT, REPO / "scripts" / "make_maps.py", case, "--extract-only"],
                  label="extract gpkg", crash_artifact=case_dir / "圖層.gpkg")
         elif s == "trust_extract_single":
+            ensure_nluz_before_maps(case_dir, case)
             _run([QGIS_BAT, REPO / "scripts" / "make_maps.py", case,
                   "--trust-shp", shp, "--extract-only"],
                  label="trust extract（single，直取 shp 幾何）",
                  crash_artifact=case_dir / "圖層.gpkg")
         elif s == "trust_extract_persite":
+            ensure_nluz_before_maps(case_dir, case)
             if not (fp / "sitemap.csv").exists():
                 if (fp / "成果.xlsx").exists():
                     digest_fishpv(case_dir)
@@ -724,8 +731,11 @@ def main():
         elif s == "maps":
             # 2026-12-02 使用者定案：國土功能分區逐筆查詢一律排在出圖之前，
             # 圖上才會套用逐筆查得的分區值（安定管寮段重跑測試先出圖後查詢，圖文不一致）。
-            ensure_nluz_before_maps(case_dir, case)
-            cmd = [QGIS_BAT, REPO / "scripts" / "make_maps.py", case, "--skip-extract"]
+            # 正常流程已在 extract 前查過；--from maps 時若查詢結果過期，重查後要重新擷取圖層
+            fresh = ensure_nluz_before_maps(case_dir, case)
+            cmd = [QGIS_BAT, REPO / "scripts" / "make_maps.py", case]
+            if not fresh:
+                cmd.append("--skip-extract")
             if mode_shp:
                 cmd += ["--trust-shp", shp]  # maps 需 shp 建 cases（免讀 02）
                 if chosen == "persite":
