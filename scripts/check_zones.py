@@ -708,6 +708,32 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
     return False, "；".join(reasons), site_gdf, ""
 
 
+CASE_DIR = None                       # main() 設定；環敏總表等案件層輸入用
+ENV_LEVEL_RULES = {"LUR-030-1": "第一級", "GEN-009": "第一級", "LUR-030-3": "第二級", "GEN-009-4": "第二級"}
+
+
+def env_items_for(rule_ids, case_dir=None) -> dict:
+    """環敏函詢項目 → 讀 環敏總表.csv（env_summary.py）列出該級別的涉及／矛盾／須單一窗口查詢項目。
+    非環敏項目回空 dict；總表缺檔回 {"_缺檔": 說明}。"""
+    levels = {ENV_LEVEL_RULES[r] for r in rule_ids if r in ENV_LEVEL_RULES}
+    if not levels:
+        return {}
+    case_dir = case_dir or CASE_DIR
+    p = os.path.join(case_dir or "", "環敏總表.csv")
+    if not case_dir or not os.path.exists(p):
+        return {"_缺檔": "缺 環敏總表.csv（env_prescreen.py＋env_summary.py），第一／二級環敏逐項結論未整合"}
+    out = {}
+    import csv as _csv
+    with io.open(p, encoding="utf-8-sig", newline="") as fh:
+        for r in _csv.DictReader(fh):
+            if r.get("級別") not in levels:
+                continue
+            k = r.get("綜合結論", "")
+            if k in ("涉及", "★免查但NGIS命中", "須單一窗口查詢"):
+                out.setdefault(k, []).append(r.get("子項") or r.get("題號") or "?")
+    return out
+
+
 def run_item(item, site_gdf, su, tot, sites, county, log, results):
     """檢核一項。規則庫的「須人工判斷」只當提醒附在該項，不改變判定
     （2026-12-02 使用者定案：該欄多為套疊判法說明或但書提醒，改判須人工確認會把 ╳ 稀釋掉；
@@ -774,6 +800,14 @@ def _run_item(item, site_gdf, su, tot, sites, county, log, results):
     if typ == "inquiry":
         log.append(f"  ？ {name}（{ref}）：圖資查不到 → 須函詢 {item.get('機關', '主管機關')}"
                    f"{('。' + item['備註']) if item.get('備註') else ''}")
+        env = env_items_for(rule_ids)
+        if env:
+            rec["環敏總表"] = env
+            for k in ("涉及", "★免查但NGIS命中", "須單一窗口查詢"):
+                if env.get(k):
+                    log.append(f"    環敏總表 {k}：{'、'.join(env[k])}")
+            if env.get("_缺檔"):
+                log.append(f"    ⚠ {env['_缺檔']}")
         rec["判定"] = "須函詢"
         results.append(rec)
         return
@@ -1215,6 +1249,8 @@ def main():
     site_all = gpd.read_file(a.joined, engine="pyogrio")
     sites = gpd.read_file(a.sites, engine="pyogrio") if a.sites else None
     case_dir = a.out or os.path.dirname(os.path.dirname(os.path.abspath(a.joined)))
+    global CASE_DIR
+    CASE_DIR = case_dir
     # 評估範圍（2026-12-01 使用者裁示＋分析單元登記重新設計）：正式檢核**逐分析單元**、只拿該單元的地號計算；
     # 範圍未確認時只能做初步辨識，輸出到 檢核/_初步辨識/、標用途、以非零碼結束
     import scope_decision as _sd

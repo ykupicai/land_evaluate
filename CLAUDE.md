@@ -113,7 +113,8 @@ skills 資料夾的 GitHub repo `ykupicai/land_evaluate_skills` **只放本專�
      子號探測補正已移入 scripts/legacy/cadastre_snapshot_probe.py。
      run_case.py --fetch 已自動接掛)
 ⓪b 環敏套疊(scripts/ngis_sensitive.py，★正式程序；NGIS 官方54圖層實際套疊、免登入 <1秒
-     → 環敏NGIS.csv/.json。備選①離線PDF應免查 env_prescreen 備選②平台eland/TCDGIS)
+     → 環敏NGIS.csv/.json；★2026-12-02 起 run_case 製圖後自動接 env_prescreen（離線PDF應免查）
+     ＋env_summary 合併成 環敏總表.csv——NGIS 缺 7 項第一級環敏，0 命中≠無涉及。備選②平台eland/TCDGIS)
 ⓪ 清冊健檢(parcel-roster-verify，需本人登入)
 ① 取官方地籍 shp(tcdgis-parcels-to-shp，沿用同一次登入)   ①b 環敏平台查詢(需登入，備選②：
      權威背書或正式查復才登入；有平台結果時 env_prescreen 自動對帳)

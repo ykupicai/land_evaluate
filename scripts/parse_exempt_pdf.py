@@ -39,10 +39,14 @@ import fitz  # PyMuPDF
 
 _LEVEL = {"一": "第一級", "二": "第二級", "三": "第三級"}
 _HEADER = re.compile(r"第([一二三])級環境敏感地區應查或免查詢範圍")
-_NOISE = re.compile(r"第\d+頁／共\d+頁|環境敏感地區單一窗口查詢平台|"
+# ⚠ 頁尾斜線有全形「／」與半形「/」兩種（115年11月19日版為半形，2026-12-02 查出 483 筆地名被夾入
+#   「第N頁/共483頁」→ 應查清單中的該地名比對不到、被誤判免查）。兩種都要認。
+_NOISE = re.compile(r"第\d+頁\s*[／/]\s*共\d+頁|,?\s*\d{4}/\d{1,2}/\d{1,2}\s*[上下]午\s*\d{1,2}:\d{2}:\d{2}\s*,\s*v[\d.]+|"
+                    r",?\s*以上表格為環境敏感地區單一窗口彙整.*?seportal[）)]。?|環境敏感地區單一窗口查詢平台|"
                     r"環境敏感地區應免查範圍資料|資料更新時間|製作日期")
 
 
+ITEM_NO = r"\d{1,2}(?:-\d{1,2})?"   # 題號含子號（如 23-1 保安林），2026-12-02 查出漏認會併入前一項
 _NAME_MAX_LINES = 4   # 項目名稱最多佔幾行（長名會換行，如「國家公園區內之特別景觀區、生態保護區」）
 
 
@@ -53,7 +57,7 @@ def _row_head(lines, i):
     ⚠ 名稱可跨行是踩過的坑：原本假設 item_no 後第 2 行即狀態，會讓長名項（#6 國家公園、
       #23 森林、#26 優良農地…）整筆漏掉、其行政區被併進前一項，污染初篩。
     """
-    if i + 2 >= len(lines) or not re.fullmatch(r"\d{1,2}", lines[i]):
+    if i + 2 >= len(lines) or not re.fullmatch(ITEM_NO, lines[i]):
         return None
     for k in range(1, _NAME_MAX_LINES + 1):
         j = i + k
@@ -64,7 +68,7 @@ def _row_head(lines, i):
             if not name_lines or any(re.fullmatch(r"\d+", x) for x in name_lines):
                 return None                      # 名稱不可為空、不可含純數字行
             return "".join(name_lines), lines[j], j + 1
-        if re.fullmatch(r"\d{1,2}", lines[j]):   # 還沒遇到狀態就碰到下一個數字 → 不是列
+        if re.fullmatch(ITEM_NO, lines[j]):   # 還沒遇到狀態就碰到下一個數字 → 不是列
             return None
     return None
 
@@ -108,12 +112,15 @@ def parse(pdf_path: Path) -> dict:
                 t = lines[j]
                 if _is_row_head(lines, j) or _HEADER.match(t):
                     break
-                if _NOISE.search(t):          # 頁尾/頁首雜訊：跳過但不中斷（清單會跨頁）
-                    j += 1
-                    continue
+                if _NOISE.search(t):          # 頁尾/頁首雜訊：只刪雜訊字串、保留同行地名（清單會跨頁）
+                    t = _NOISE.sub("", t).strip()
+                    if not t:
+                        j += 1
+                        continue
                 regs.append(t)
                 j += 1
-            regions = [r for r in "".join(regs).split("、") if r.strip()]
+            joined = _NOISE.sub("", "".join(regs))      # 跨行的表尾聲明要在接起來後才認得出
+            regions = [r.strip(" ,，") for r in joined.split("、") if r.strip(" ,，")]
             items.append({"level": level, "item_no": item_no, "name": name,
                           "status": status, "regions": regions})
             i = j

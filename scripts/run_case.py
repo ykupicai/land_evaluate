@@ -451,6 +451,21 @@ def ensure_nluz_before_maps(case_dir: Path, case: str) -> bool:
     return bool(ok)
 
 
+def run_env_screen(case_dir: Path) -> None:
+    """環敏三步（2026-12-02 使用者定案）：NGIS 套疊 → 單一窗口應免查初篩 → 合併成 環敏總表.csv。
+    NGIS 54 圖層缺 7 項第一級環敏，只看 NGIS 會把沒查寫成無涉及，故一律併跑免查初篩。
+    各步失敗只警告、不中斷；已有產物者不重跑（要重跑請刪檔或手動執行該腳本）。"""
+    case = case_dir.name
+    steps = [("環敏NGIS.csv", "ngis_sensitive.py", "環境敏感套疊（NGIS）"),
+             ("環境敏感初篩.json", "env_prescreen.py", "環境敏感應免查初篩"),
+             ("環敏總表.csv", "env_summary.py", "環敏總表")]
+    for out, script, label in steps:
+        if (case_dir / out).exists() and script != "env_summary.py":
+            continue
+        _run(["python", "-X", "utf8", REPO / "scripts" / script, "--case", case],
+             label=label, fatal=False, allowed=(0, 1))
+
+
 def assessment_followups(case_dir: Path) -> list[str]:
     """依案件既有產物列出基礎製圖後仍待完成的評估階段。
 
@@ -460,6 +475,8 @@ def assessment_followups(case_dir: Path) -> list[str]:
     checks = [
         ("環境敏感套疊（ngis_sensitive.py）",
          ("環敏NGIS.json", "環敏NGIS.csv", "環境敏感套疊.csv")),
+        # 平台正式套疊（環境敏感套疊.csv，TCDGIS 53 項）已涵蓋全部項目，視同完成
+        ("環敏總表（env_prescreen.py＋env_summary.py）", ("環敏總表.csv", "環境敏感套疊.csv")),
         ("國土功能分區逐筆核對（nluz_landzone.py）",
          ("國土功能分區_逐筆核對.csv", "國土功能分區.csv")),
         ("逐案場統計（persite_stats.py）", ("逐案場統計.json",)),
@@ -763,6 +780,8 @@ def main():
             _run(["python", "-X", "utf8", REPO / "scripts" / "cadastral_road.py",
                   "--case", case_dir], label="地籍臨路比對", fatal=False)
         print("\n[run_case] 基礎圖資與製圖階段完成")
+        if (case_dir / "cadastre" / "基地.shp").exists():
+            run_env_screen(case_dir)
         if not keep_cache:
             removed = cleanup_intermediate(case_dir)
             if removed:

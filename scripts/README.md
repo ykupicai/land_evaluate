@@ -44,7 +44,8 @@
 | `rule_date_suggest.py` | **規則庫「核對日期」欄一次性轉換建議清單**（2026-12-01 根因重新設計）：以 `check_zones.check_date()` 判讀快取的核對狀態文字，產 `outputs/_maintenance/規則庫核對日期建議清單_<日期>.csv`（建議值＋原文＋判讀說明）交使用者確認，再由知識庫工作階段寫入共用 repo。不改規則庫 |
 | `scope_decision.py` | **評估範圍決定**（2026-12-01 使用者裁示；同日改為候選範圍＋確認紀錄）：多基地時分析前先問合併／分別／先排除。`--candidates` 寫候選基地（只有一個基地時自動確認為合併，不必問使用者）；`--confirm --method --by --quote [--exclude]` 依使用者答覆寫確認紀錄（含答覆摘錄與候選快照），候選範圍變動即待重新確認。算出分析單元與範圍確認雜湊；`check_zones --all-units` 逐單元計算、`deck_layout` 定稿依此擋錯配 |
 | `env_reconcile.py` | **正式環敏查詢 vs NGIS 逐項對帳**（2026-12-01，Codex 第二輪複查第 3 條）：`--template` 產 `正式環敏查詢_待填.csv`（預填 NGIS 命中項），依 eland 查詢結果通知書謄錄後 `--formal` 對帳，寫 `環敏對帳.csv`。正式有／NGIS 未命中、NGIS 有／正式無、另洽／暫緩、備註點名地號一律列「須確認」（exit 1）。NGIS 0 命中不代表已排除 |
-| `env_prescreen.py` | **備選①**（需法定「應查/免查」口徑時用）環敏**免登入**初篩＋與平台結果對帳。初篩用**離線『應免查範圍』PDF**（取代線上 eland，2026-08-05）判應查/免查 → 應查項套疊遠端/本機圖資。橋接 skill `env-sensitivity-check`。自動讀 ⓪a 的 `cadastre/基地.shp`；有 `環境敏感套疊.csv` 時產 `環境敏感對帳.csv` 標★不一致。**初篩非正式判定，法定用途以平台／正式查復為準** |
+| `env_summary.py` | **環敏總表**（2026-12-02）：合併 `環境敏感初篩.json`（應免查）與 `環敏NGIS.csv` → `環敏總表.csv`，逐項分 依法免查／涉及／初步未涉及／須單一窗口查詢／★免查但NGIS命中。補 NGIS 缺的 7 項第一級環敏（洪氾區、活動斷層、重要文化景觀、重要史蹟、水下文化資產、水庫蓄水範圍、優良農地）。run_case 製圖完成後自動跑 NGIS→應免查初篩→本步；check_zones 的環敏函詢項目讀它列出逐項結論 |
+| `env_prescreen.py` | **常態步驟（2026-12-02 起由 run_case 自動跑，原為備選①）**環敏**免登入**初篩＋與平台結果對帳。初篩用**離線『應免查範圍』PDF**（取代線上 eland，2026-08-05）判應查/免查 → 應查項套疊遠端/本機圖資。橋接 skill `env-sensitivity-check`。自動讀 ⓪a 的 `cadastre/基地.shp`；有 `環境敏感套疊.csv` 時產 `環境敏感對帳.csv` 標★不一致。**初篩非正式判定，法定用途以平台／正式查復為準** |
 | `parse_exempt_pdf.py` | 官方『應免查範圍』PDF → `config/環敏應免查範圍.json`（初篩資料源）。⚠ 長項目名會換行、免查列取相反、粒度三種——坑寫在 `tests/test_exempt_prescreen.py` |
 | `update_exempt.py` | 每月更新初篩 PDF：`--download` **一鍵免登入下載**（POST eland `ExportPdfAll`）＋重解析；或 `--pdf` 給本地檔重解析。PDF 不進版控、JSON 進 |
 | `env_registry.py` | **薄殼**（2026-08-05）：單一登記表已移至 skill `env-sensitivity-check/tgos_layers.py`（遠端＋本機同檔），本檔 re-export 並注入 env_root＝`環境敏感相關/`。改圖層去該檔，不是這裡 |

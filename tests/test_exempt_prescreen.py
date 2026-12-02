@@ -116,3 +116,15 @@ def test_rowhead_digit_without_status():
     """數字後很快又是數字、沒有應查/免查 → 不是列。"""
     lines = ["3", "3", "洪水平原一級管制區", "應查", "新北市三重區"]
     assert PP._row_head(lines, 0) is None
+
+
+def test_parse_noise_and_subitem_numbers():
+    """2026-12-02：115年11月19日版頁尾為半形斜線＋時間戳記、表尾聲明跨行、題號 23-1 等子號——
+    漏認會把頁碼夾進地名（應查地名比對不到→誤判免查），或把保安林等 5 項併進前一項。"""
+    import re as _re
+    import parse_exempt_pdf as PP
+    for s in ("第1頁/共483頁", "第12頁／共483頁", ",  2026/11/19 上午 10:20:59 , v4.8"):
+        assert PP._NOISE.sub("", s).strip(" ,") == ""
+    assert PP._NOISE.sub("", "南投縣埔里" + "第1頁/共483頁" + "鎮") == "南投縣埔里鎮"
+    assert _re.fullmatch(PP.ITEM_NO, "23-1") and _re.fullmatch(PP.ITEM_NO, "7")
+    assert not _re.fullmatch(PP.ITEM_NO, "2026")
