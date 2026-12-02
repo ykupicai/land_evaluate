@@ -1001,6 +1001,15 @@ def _lint_markdown():
     return bad
 
 
+def _coverage_of(check_json: str) -> str:
+    """檢核結果的「評估完整度」（舊結果沒有此鍵回空字串）。"""
+    import json as _json
+    try:
+        return str(_json.load(io.open(check_json, encoding="utf-8")).get("評估完整度") or "")
+    except (OSError, ValueError):
+        return ""
+
+
 MAIN_THEMES = ("使用分區", "使用地編定", "權屬", "國土功能分區", "正射套疊", "國土利用調查", "臨路判定")
 
 
@@ -1093,6 +1102,13 @@ def save():
     elif any(not os.path.exists(unit_check_file(_here, u)) for u in units):
         print("  ⚠ 有分析單元尚無正式檢核結果（check_zones --all-units），本稿僅為初步辨識")
         _stamp_prelim("初步辨識－分析單元檢核未完成")
+    # 目的事業法令未涵蓋（2026-12-02 使用者定案）：每頁標示、不可定稿
+    partial = [u for u in (units or []) if _coverage_of(unit_check_file(_here, u)) == "僅共通事項"]
+    if partial:
+        print(f"  {'✖' if _final else '⚠'} 缺目的事業法令，未檢核用途專屬規定（單元：{'、'.join(partial)}）")
+        if _final:
+            raise SystemExit("定稿模式：用途專屬法令未檢核，未存檔。請先補目的事業法令與用途清單後重跑檢核")
+        _stamp_prelim("共通事項已檢核，用途專屬法令未檢核")
     now_state = _sha256(_out) if os.path.exists(_out) else None
     if now_state != _target_state and not _force:
         what = ("init 後出現同名檔" if _target_state is None else

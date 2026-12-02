@@ -434,7 +434,7 @@ def resolve_matter(code: str, case_paths, matters: dict | None = None) -> tuple[
     paths = list(case_paths or [])
     if not paths:
         return "法源缺漏", [], f"{m['名稱']}：本案辦理路徑未判定，無法查對照表"
-    rules, why_na, why_gap = {}, [], []
+    rules, why_na, why_gap, notes = {}, [], [], []
     for p in paths:
         cell = (m.get("路徑") or {}).get(p)
         if not cell:
@@ -442,13 +442,16 @@ def resolve_matter(code: str, case_paths, matters: dict | None = None) -> tuple[
         elif cell.get("狀態") == "適用":
             for rid, role in (cell.get("規則") or {}).items():
                 rules.setdefault(rid, role)
+            if cell.get("備註"):
+                notes.append(f"{p}：{cell['備註']}")
         elif cell.get("狀態") == "不適用":
             why_na.append(f"{p}：{cell.get('理由', '')}")
         else:
             why_gap.append(f"{p}：待查（{cell.get('理由', '')}）")
     if rules:
         order = sorted(rules, key=lambda r: (_ROLE_ORDER.index(rules[r]) if rules[r] in _ROLE_ORDER else 99, r))
-        return "適用", order, f"{m['名稱']}依辦理路徑{'／'.join(paths)}適用"
+        return "適用", order, (f"{m['名稱']}依辦理路徑{'／'.join(paths)}適用"
+                               + (f"｜備註：{'；'.join(notes)}" if notes else ""))
     if why_na and not why_gap:
         return "不適用", [], f"{m['名稱']}：" + "；".join(why_na)
     return "法源缺漏", [], f"{m['名稱']}：" + "；".join(why_gap or why_na)
@@ -783,6 +786,20 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
     作用同 YAML「翻轉條件」）。"""
     n0 = len(results)
     _run_item(item, site_gdf, su, tot, sites, county, log, results)
+    # 清單指定的「須人工確認條件」成立 → 明確改判須人工確認（2026-12-03 使用者裁示，限清單明列的情形；
+    #   規則庫的須人工判斷文字仍只當提醒）。鍵同 YAML 適用條件（辦理路徑、用途類別、面積、山坡地…）。
+    mc = item.get("須人工確認條件")
+    if mc:
+        ren = {"辦理路徑": "_路徑含", "用途類別": "_用途含"}
+        cond = {ren.get(k, k): v for k, v in mc.items()}
+        ok, why, _ = _cond_ok(cond, site_gdf, tot, county, item, log)
+        if ok:
+            msg = item.get("須人工確認說明") or "清單指定須人工確認"
+            for r in results[n0:]:
+                if r.get("判定") != "不適用":
+                    r["原判定"] = r.get("判定")
+                    r["判定"] = f"須人工確認（{msg}）"
+                    log.append(f"    → {r['名稱']}：{why}，{msg} → 須人工確認")
     for r in results[n0:]:
         if r.get("須人工判斷") and r.get("判定") in ("╳", "△"):
             log.append(f"    ⚠ {r['名稱']}（{r['判定']}）規則庫提醒：{r['須人工判斷']}")
@@ -791,7 +808,7 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
 def _run_item(item, site_gdf, su, tot, sites, county, log, results):
     # ★ 評估事項（2026-12-02 上線）：清單項目寫「事項: <代碼>」時，依本案辦理路徑查對照表取條文，
     #   取代清單自己寫的規則編號；不適用照判；待查／查不到標「法源缺漏」，照常檢核但不可默默跳過。
-    matter_gap = ""
+    matter_gap = matter_note = ""
     if item.get("事項"):
         mst, mrules, mwhy = resolve_matter(item["事項"], item.get("_案件辦理路徑"))
         if mst == "不適用":
@@ -803,6 +820,9 @@ def _run_item(item, site_gdf, su, tot, sites, county, log, results):
             return
         if mst == "適用":
             item = {**item, "規則編號": mrules}
+            if "｜備註：" in mwhy:      # 對照表該格的備註（例外、待查子題）一律提醒，不改判定
+                matter_note = mwhy.split("｜備註：", 1)[1]
+                log.append(f"  ⚠ {item.get('名稱', item.get('id', '?'))}：對照表備註——{matter_note}")
         else:
             matter_gap = mwhy
             log.append(f"  ⚠ {item.get('名稱', item.get('id', '?'))}：法源缺漏——{mwhy}（照常檢核，須補法源）")
@@ -817,6 +837,8 @@ def _run_item(item, site_gdf, su, tot, sites, county, log, results):
         rec["事項"] = item["事項"]
     if matter_gap:
         rec["法源缺漏"] = matter_gap
+    if matter_note:
+        rec["事項備註"] = matter_note
     # ★ 2026-11-12：規則編號（法令檢核規則庫 rule_id，選填）。只填經逐條核對條號
     #   相符者；規則庫未收錄的法源留空（json 為 []），不可拿名稱相近的規則湊。
     #   顯示用的 ref 帶上編號，json 的「條號」維持 YAML 原文。
@@ -1136,6 +1158,26 @@ def _run_item(item, site_gdf, su, tot, sites, county, log, results):
     results.append(rec)
 
 
+COVERAGE = {"評估完整度": "完整", "說明": ""}
+
+
+def purpose_law_coverage(cfgs: dict) -> dict:
+    """目的事業法令涵蓋檢查（2026-12-02 使用者定案）：用途清單（非 _共通_）須在檔頭「目的事業法令」
+    列出所涵蓋的目的事業法令。沒有用途清單、或用途清單沒列（欄位缺或空），即「僅共通事項」。"""
+    usage = {n: c for n, c in cfgs.items() if not n.startswith("_共通_")}
+    if not usage:
+        return {"評估完整度": "僅共通事項",
+                "說明": "缺目的事業法令，未檢核用途專屬規定：本案用途沒有對應的用途清單（只跑了共通清單）"}
+    missing = [n for n, c in usage.items() if not _as_list(c.get("目的事業法令"))]
+    laws = sorted({x for c in usage.values() for x in _as_list(c.get("目的事業法令"))})
+    if missing and not laws:
+        return {"評估完整度": "僅共通事項",
+                "說明": f"缺目的事業法令，未檢核用途專屬規定：{'、'.join(missing)} 未列目的事業法令"}
+    if missing:
+        return {"評估完整度": "完整", "說明": f"目的事業法令：{'、'.join(laws)}（{'、'.join(missing)} 未列）"}
+    return {"評估完整度": "完整", "說明": f"目的事業法令：{'、'.join(laws)}"}
+
+
 def _run(site, a, sites):
     """對一份基地圖資跑全部檢核 → (log, results, bad)。"""
     su = site.geometry.union_all()
@@ -1176,6 +1218,12 @@ def _run(site, a, sites):
         log.append(f"本案辦理路徑：{'／'.join(case_paths) or '未判定'}；用途類別：{'／'.join(case_uses) or '未宣告'}")
         log += [f"    {n}" for n in prof_notes]
         log.append("")
+    global COVERAGE
+    COVERAGE = purpose_law_coverage(loaded_cfgs)
+    if COVERAGE["評估完整度"] != "完整":
+        # 放在報告最開頭（2026-12-02 使用者定案：先補目的事業法令再評估，共通事項可先跑供參考）
+        log[0:0] = [f"⚠⚠ {COVERAGE['說明']}", "   ★ 共通事項已檢核，用途專屬法令未檢核；本結果不可當完整評估。"
+                    "請先由知識庫補目的事業法令（官方原文→法規重點筆記→規則）、補用途清單後再評估。", ""]
     for cl in a.checklist:
         cfg = loaded_cfgs[cl]
         log.append(f"== {cfg.get('用途', cl)} ==（{cl}.yaml"
@@ -1332,7 +1380,8 @@ def main():
         for r in results:
             r["用途"] = "初步辨識"
         _write(os.path.join(case_dir, "檢核", "_初步辨識"), log, results,
-               {"用途": "初步辨識", "說明": note, "地號": sorted(_gdf_key(site_all))})
+               {"用途": "初步辨識", "說明": note, "地號": sorted(_gdf_key(site_all)),
+                "評估完整度": COVERAGE["評估完整度"], "評估完整度說明": COVERAGE["說明"]})
         return 2
     if serr:
         print(f"✖ 評估範圍未確認，不能跑正式檢核：{serr}")
@@ -1358,8 +1407,12 @@ def main():
         log.insert(0, f"分析單元：{u}（{len(got)} 筆；範圍確認雜湊 {shash}）")
         for r in results:
             r["用途"] = "正式"
-        _write(os.path.join(case_dir, "檢核", u), log, results, {"用途": "正式", "輸入指紋": fp})
+        _write(os.path.join(case_dir, "檢核", u), log, results,
+               {"用途": "正式", "輸入指紋": fp,
+                "評估完整度": COVERAGE["評估完整度"], "評估完整度說明": COVERAGE["說明"]})
         code = max(code, 1 if bad else 0)
+        if COVERAGE["評估完整度"] != "完整" and not bad:
+            code = max(code, 4)        # 4＝缺目的事業法令，流程應暫停（先補法令與用途清單）
     return code
 
 

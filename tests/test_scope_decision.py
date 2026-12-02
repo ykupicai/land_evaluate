@@ -61,7 +61,7 @@ def case(tmp_path, monkeypatch):
     cfg = tmp_path / "cfg"
     cfg.mkdir()
     (cfg / "測試.yaml").write_text(
-        "用途: 測試\n檢核項目:\n"
+        "用途: 測試\n目的事業法令: [測試法]\n檢核項目:\n"
         "  - {名稱: 營區距離, 條號: 測, 類型: inquiry, 機關: 國防部}\n"
         "  - {名稱: 提醒, 條號: 測, 類型: note, 級別: △, 備註: x}\n", encoding="utf-8")
     monkeypatch.setattr(cz, "CFG_DIR", str(cfg))

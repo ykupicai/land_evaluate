@@ -194,3 +194,20 @@ def test_matter_item_not_applicable_and_gap(monkeypatch):
     assert r["判定"] == "不適用" and "第一款" in r["不適用理由"]
     r = _run({**item, "_案件辦理路徑": ["都計變更"]}, site)
     assert r["判定"] == "△" and "待查" in r["法源缺漏"]
+
+
+def test_purpose_law_coverage():
+    assert cz.purpose_law_coverage({"_共通_開發許可": {}})["評估完整度"] == "僅共通事項"
+    assert cz.purpose_law_coverage({"_共通_開發許可": {}, "儲能": {"目的事業法令": []}})["評估完整度"] == "僅共通事項"
+    r = cz.purpose_law_coverage({"社福": {"目的事業法令": ["社福設施審查要點"]}})
+    assert r["評估完整度"] == "完整" and "社福設施審查要點" in r["說明"]
+
+
+def test_manual_confirm_condition():
+    item = {"類型": "note", "名稱": "山坡地下限", "級別": "╳",
+            "須人工確認條件": {"辦理路徑": ["開發許可"], "面積達_公頃": 0.5, "面積未達_公頃": 10},
+            "須人工確認說明": "10公頃限制能否免除"}
+    site = _site(["一般農業區"] * 2, ["農牧用地"] * 2)            # 0.72 公頃
+    r = _run({**item, "_案件辦理路徑": ["開發許可"]}, site)
+    assert r["判定"].startswith("須人工確認") and r["原判定"] == "╳"
+    assert _run({**item, "_案件辦理路徑": ["變更編定"]}, site)["判定"] == "╳"
