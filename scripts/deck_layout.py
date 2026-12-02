@@ -437,6 +437,10 @@ def version_gate(case_dir: str, units: dict, scope_hash: str) -> list[str]:
                     _cz._sha(_cz.TRIGGER_JSON)[:16] if os.path.exists(_cz.TRIGGER_JSON) else ""
             ) != fp["觸發條件雜湊"]:
                 diff.append("規則庫觸發條件")
+            if fp.get("事項對照雜湊") is not None and (
+                    _cz._sha(_cz.MATTERS_JSON)[:16] if os.path.exists(_cz.MATTERS_JSON) else ""
+            ) != fp["事項對照雜湊"]:
+                diff.append("評估事項對照")
             for cl, h in (fp["清單雜湊"] or {}).items():
                 p = os.path.join(_cz.CFG_DIR, cl + ".yaml")
                 if not os.path.exists(p) or _cz._sha(p)[:16] != h:

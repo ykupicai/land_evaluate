@@ -165,3 +165,32 @@ def test_yaml_condition_overrides_rule(monkeypatch):
     item = {"類型": "note", "名稱": "出流", "級別": "△", "規則編號": ["WRA-002"],
             "適用條件": {"面積達_公頃": 0.1}}
     assert _run_trig(item, _site(["一般農業區"] * 2, ["農牧用地"] * 2), monkeypatch)["判定"] == "△"
+
+
+def test_resolve_matter_paths():
+    M = {"ENV-L1": {"代碼": "ENV-L1", "名稱": "第一級環敏", "路徑": {
+        "變更編定": {"狀態": "適用", "規則": {"LUR-030-2": "conditional_exception", "LUR-030-1": "primary"}},
+        "開發許可": {"狀態": "適用", "規則": {"GEN-009": "primary"}},
+        "容許使用": {"狀態": "待查", "理由": "缺全國區域計畫原文"},
+        "農村社區土地重劃": {"狀態": "不適用", "理由": "明文排除"}}}}
+    st, rules, _ = cz.resolve_matter("ENV-L1", ["變更編定"], M)
+    assert st == "適用" and rules == ["LUR-030-1", "LUR-030-2"]          # 主要依據排前面
+    assert cz.resolve_matter("ENV-L1", ["容許使用"], M)[0] == "法源缺漏"
+    assert cz.resolve_matter("ENV-L1", ["農村社區土地重劃"], M)[0] == "不適用"
+    assert cz.resolve_matter("ENV-L1", [], M)[0] == "法源缺漏"            # 路徑未判定
+    assert cz.resolve_matter("XX", ["變更編定"], M)[0] == "法源缺漏"      # 事項查無
+    st, rules, _ = cz.resolve_matter("ENV-L1", ["變更編定", "開發許可"], M)
+    assert st == "適用" and set(rules) == {"LUR-030-1", "LUR-030-2", "GEN-009"}
+
+
+def test_matter_item_not_applicable_and_gap(monkeypatch):
+    M = {"SLOPE-MIN": {"代碼": "SLOPE-MIN", "名稱": "山坡地面積下限", "路徑": {
+        "容許使用": {"狀態": "不適用", "理由": "§52-1第一款排除"},
+        "都計變更": {"狀態": "待查", "理由": "缺"}}}}
+    monkeypatch.setattr(cz, "load_matters", lambda path=None: M)
+    site = _site(["一般農業區"] * 2, ["農牧用地"] * 2)
+    item = {"類型": "note", "名稱": "山坡地下限", "級別": "△", "事項": "SLOPE-MIN"}
+    r = _run({**item, "_案件辦理路徑": ["容許使用"]}, site)
+    assert r["判定"] == "不適用" and "第一款" in r["不適用理由"]
+    r = _run({**item, "_案件辦理路徑": ["都計變更"]}, site)
+    assert r["判定"] == "△" and "待查" in r["法源缺漏"]

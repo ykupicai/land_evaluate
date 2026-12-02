@@ -28,6 +28,8 @@ CACHE_DIR = os.path.join(ROOT, "config", "規則庫快取")
 CACHE = os.path.join(CACHE_DIR, "法令檢核規則庫.csv")
 TRIGGER_NAME = "觸發條件結構.json"
 TRIGGER_CACHE = os.path.join(CACHE_DIR, TRIGGER_NAME)
+MATTERS_NAME = "評估事項對照.json"
+MATTERS_CACHE = os.path.join(CACHE_DIR, MATTERS_NAME)
 RULE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-(?=[A-Z0-9-]*\d)[A-Z0-9]+(-[A-Z0-9]+)*$")  # 第一個連字號後須含數字（與知識庫盤點一致）
 
 
@@ -69,6 +71,15 @@ def main():
         print(f"✔ 已更新觸發條件結構：{n} 條 → {TRIGGER_CACHE}")
     else:
         print(f"⚠ 知識庫尚無 {TRIGGER_NAME}，保留既有快取")
+    # 評估事項 × 辦理路徑對照（2026-12-02 上線；規格見共用 repo rules/_matters.yaml 檔首註解）
+    msrc = os.path.join(os.path.dirname(a.src), MATTERS_NAME)
+    if os.path.exists(msrc):
+        import json
+        n = len(json.load(open(msrc, encoding="utf-8")).get("matters", []))
+        shutil.copy2(msrc, MATTERS_CACHE)
+        print(f"✔ 已更新評估事項對照：{n} 項 → {MATTERS_CACHE}")
+    else:
+        print(f"⚠ 知識庫尚無 {MATTERS_NAME}，保留既有快取")
     return 0
 
 

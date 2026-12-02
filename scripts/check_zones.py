@@ -409,6 +409,49 @@ def _field(gdf, cands):
 SLOPE_LAYER = r"環境敏感相關\第二級\2-06 山坡地 (1060531update)\BOUNDARY.shp"
 CONSOLIDATION_LAYER = r"農地重劃區\20230505農地重劃區.shp"
 TRIGGER_JSON = os.path.join(REPO, "config", "規則庫快取", "觸發條件結構.json")
+MATTERS_JSON = os.path.join(REPO, "config", "規則庫快取", "評估事項對照.json")
+_ROLE_ORDER = ("primary", "scope_support", "conditional_exception", "conditional_alternative",
+               "procedural_support", "usage_specific_supplement")
+
+
+def load_matters(path: str = MATTERS_JSON) -> dict:
+    """評估事項 × 辦理路徑對照（知識庫提供）→ {代碼: 事項}。讀不到回空 dict。"""
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {m["代碼"]: m for m in data.get("matters", [])}
+
+
+def resolve_matter(code: str, case_paths, matters: dict | None = None) -> tuple[str, list, str]:
+    """事項代碼＋本案辦理路徑 → (狀態, 規則編號清單, 說明)。
+    狀態：適用（規則依角色主從排序）／不適用（附理由）／法源缺漏（事項查不到、路徑未判定、待查）。
+    本案多條路徑時：任一適用 → 適用（規則取聯集）；全部不適用 → 不適用；其餘 → 法源缺漏。"""
+    matters = load_matters() if matters is None else matters
+    m = matters.get(code)
+    if m is None:
+        return "法源缺漏", [], f"評估事項對照查無事項 {code}"
+    paths = list(case_paths or [])
+    if not paths:
+        return "法源缺漏", [], f"{m['名稱']}：本案辦理路徑未判定，無法查對照表"
+    rules, why_na, why_gap = {}, [], []
+    for p in paths:
+        cell = (m.get("路徑") or {}).get(p)
+        if not cell:
+            why_gap.append(f"{p}：對照表查無此路徑")
+        elif cell.get("狀態") == "適用":
+            for rid, role in (cell.get("規則") or {}).items():
+                rules.setdefault(rid, role)
+        elif cell.get("狀態") == "不適用":
+            why_na.append(f"{p}：{cell.get('理由', '')}")
+        else:
+            why_gap.append(f"{p}：待查（{cell.get('理由', '')}）")
+    if rules:
+        order = sorted(rules, key=lambda r: (_ROLE_ORDER.index(rules[r]) if rules[r] in _ROLE_ORDER else 99, r))
+        return "適用", order, f"{m['名稱']}依辦理路徑{'／'.join(paths)}適用"
+    if why_na and not why_gap:
+        return "不適用", [], f"{m['名稱']}：" + "；".join(why_na)
+    return "法源缺漏", [], f"{m['名稱']}：" + "；".join(why_gap or why_na)
 
 
 def _blank(s):
@@ -746,6 +789,23 @@ def run_item(item, site_gdf, su, tot, sites, county, log, results):
 
 
 def _run_item(item, site_gdf, su, tot, sites, county, log, results):
+    # ★ 評估事項（2026-12-02 上線）：清單項目寫「事項: <代碼>」時，依本案辦理路徑查對照表取條文，
+    #   取代清單自己寫的規則編號；不適用照判；待查／查不到標「法源缺漏」，照常檢核但不可默默跳過。
+    matter_gap = ""
+    if item.get("事項"):
+        mst, mrules, mwhy = resolve_matter(item["事項"], item.get("_案件辦理路徑"))
+        if mst == "不適用":
+            nm = item.get("名稱", item.get("id", "?"))
+            log.append(f"  － {nm}（事項 {item['事項']}）：不適用（{mwhy}）")
+            results.append({"名稱": nm, "條號": item.get("條號", ""), "類型": item["類型"],
+                            "級別": item.get("級別", "△"), "規則編號": [], "事項": item["事項"],
+                            "判定": "不適用", "不適用理由": mwhy})
+            return
+        if mst == "適用":
+            item = {**item, "規則編號": mrules}
+        else:
+            matter_gap = mwhy
+            log.append(f"  ⚠ {item.get('名稱', item.get('id', '?'))}：法源缺漏——{mwhy}（照常檢核，須補法源）")
     typ = item["類型"]
     name = item.get("名稱", item.get("id", "?"))
     ref = item.get("條號", "")
@@ -753,6 +813,10 @@ def _run_item(item, site_gdf, su, tot, sites, county, log, results):
     rule_ids = normalize_rule_ids(item.get("規則編號"))
     rec = {"名稱": name, "條號": ref, "類型": typ, "級別": mark,
            "規則編號": rule_ids}
+    if item.get("事項"):
+        rec["事項"] = item["事項"]
+    if matter_gap:
+        rec["法源缺漏"] = matter_gap
     # ★ 2026-11-12：規則編號（法令檢核規則庫 rule_id，選填）。只填經逐條核對條號
     #   相符者；規則庫未收錄的法源留空（json 為 []），不可拿名稱相近的規則湊。
     #   顯示用的 ref 帶上編號，json 的「條號」維持 YAML 原文。
@@ -1169,6 +1233,10 @@ def _run(site, a, sites):
     na = [r for r in results if r.get("判定") == "不適用"]
     if na:
         log.append(f"  不適用 {len(na)} 項：{[r['名稱'] for r in na]}")
+    gap = [r for r in results if r.get("法源缺漏")]
+    if gap:
+        log.append(f"  ⚠ 法源缺漏 {len(gap)} 項（評估事項對照查無或待查，未能確認應適用條文）："
+                   f"{[r['名稱'] for r in gap]}")
     if bad:
         log.append("  ★ 有 ╳ 級障礙——依評估順序規則 A1，先解決或確認翻轉條件，"
                    "再投入其他細項檢核")
@@ -1215,6 +1283,7 @@ def fingerprint(unit, keys, site, scope_hash, joined, checklists, use_override=N
     2026-12-02 加：觸發條件雜湊（適用判定依它）、指定用途類別（--用途類別，影響辦理路徑）。"""
     return {"單元": unit, "地號": sorted(keys), "基地來源": os.path.abspath(joined),
             "觸發條件雜湊": _sha(TRIGGER_JSON)[:16] if os.path.exists(TRIGGER_JSON) else "",
+            "事項對照雜湊": _sha(MATTERS_JSON)[:16] if os.path.exists(MATTERS_JSON) else "",
             "指定用途類別": _as_list(use_override),
             "基地幾何雜湊": geom_hash(site), "範圍確認雜湊": scope_hash,   # 整案確認，供追溯
             "單元範圍雜湊": __import__("scope_decision").unit_scope_hash(unit, keys),   # 版本閘門比這個（R8-1）
