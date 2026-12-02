@@ -134,6 +134,11 @@ def main():
     sites = gpd.read_file(sites_p, engine="pyogrio")
     out = {}
 
+    lu_p = os.path.join(os.path.dirname(sites_p), "features.geojson")   # road_access 的 LUIMAP 向量
+    lu = None
+    if os.path.exists(lu_p):
+        lu = gpd.read_file(lu_p, engine="pyogrio")
+        lu = lu.set_crs(site.crs) if lu.crs is None else lu.to_crs(site.crs)
     pub_col = next((c for c in ("公私別",) if c in site.columns), None)
     no_col = next((c for c in ("地號",) if c in site.columns), None)
 
@@ -170,6 +175,10 @@ def main():
             # 登記面積基準時用「占比 × 面積_m2」即可（口徑一致、不必回頭改這裡）
             d["都市計畫分區"] = {k: round(v, 2) for k, v in zz.items()}
             d["都市計畫分區_占基地pct"] = {k: round(v / g.area * 100, 2) for k, v in zz.items()}
+
+        # 國土利用現況調查類別組成（2026-12-02 使用者定案：基地現況頁一律附此比例）
+        if lu is not None:
+            d.update(landuse_composition(lu, g))
 
         # 使用者指定的 overlay
         for spec in a.overlay:
@@ -228,6 +237,26 @@ def main():
         for k, v in d.items():
             print(f"  {k} = {v}")
     print("\n→", p)
+
+
+def landuse_composition(lu, g) -> dict:
+    """國土利用現況調查（LUIMAP 向量化，road_access 的 features.geojson）× 案場 → 各類別占比。
+    回 {"國土利用類別_占基地pct": {類別: pct}, "國土利用大類_占基地pct": {大類: pct}}，依占比由大到小。
+    幾何交集面積，口徑同 overlay（換算登記面積基準用 占比 × 面積_m2）。"""
+    name_col = next((c for c in ("lu_name", "類別", "name") if c in lu.columns), None)
+    if name_col is None or g.area <= 0:
+        return {}
+    hit = lu[lu.intersects(g)].copy()
+    if hit.empty:
+        return {}
+    hit["ov"] = hit.geometry.intersection(g).area
+    out = {}
+    s = hit.groupby(name_col)["ov"].sum().sort_values(ascending=False)
+    out["國土利用類別_占基地pct"] = {str(k): round(v / g.area * 100, 2) for k, v in s.items() if v > 0.5}
+    if "category" in hit.columns:
+        c = hit.groupby("category")["ov"].sum().sort_values(ascending=False)
+        out["國土利用大類_占基地pct"] = {str(k): round(v / g.area * 100, 2) for k, v in c.items() if v > 0.5}
+    return out
 
 
 def _num(v, nd):

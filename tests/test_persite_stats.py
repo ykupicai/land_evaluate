@@ -124,3 +124,14 @@ def test_main_keeps_road_geometry_area_separate_from_registered_area(tmp_path, m
     assert result['面積_m2'] == result['公有面積_m2'] == 120
     assert result['公有筆數'] == 1
     assert result['鄰接路寬中位數_m'] == 4.25
+
+
+def test_landuse_composition():
+    import geopandas as gpd
+    from shapely.geometry import box
+    import persite_stats as ps
+    lu = gpd.GeoDataFrame({"lu_name": ["竹林", "旱田"], "category": ["其他", "農田"]},
+                          geometry=[box(0, 0, 60, 100), box(60, 0, 100, 100)], crs=3826)
+    d = ps.landuse_composition(lu, box(0, 0, 100, 100))
+    assert d["國土利用類別_占基地pct"] == {"竹林": 60.0, "旱田": 40.0}
+    assert d["國土利用大類_占基地pct"]["農田"] == 40.0

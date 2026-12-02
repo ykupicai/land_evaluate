@@ -997,8 +997,38 @@ def _lint_markdown():
     return bad
 
 
+MAIN_THEMES = ("使用分區", "使用地編定", "權屬", "國土功能分區", "正射套疊", "國土利用調查", "臨路判定")
+
+
+def unused_theme_maps(img_dir: str, used: set) -> list:
+    """已產出、但簡報沒引用的主題圖（2026-12-02 使用者定案：結構保證）。
+    只看「簡報至少用了一張主題圖」的那組案場（檔名前綴相同者），避免把未評估案場或
+    單一模式的舊圖全列出來。回傳相對 img_dir 的檔名清單。"""
+    groups: dict = {}
+    for root, _dirs, files in os.walk(img_dir):
+        for f in files:
+            if not f.lower().endswith(".png"):
+                continue
+            stem = f[:-4]
+            th = next((t for t in MAIN_THEMES if stem.endswith("_" + t)), None)
+            if th is None:
+                continue
+            p = os.path.join(root, f)
+            groups.setdefault(stem[: -len(th) - 1], []).append(p)
+    used_n = {os.path.normcase(os.path.abspath(u)) for u in used}
+    out = []
+    for _prefix, paths in groups.items():
+        norm = [os.path.normcase(os.path.abspath(p)) for p in paths]
+        if not any(n in used_n for n in norm):
+            continue
+        out += [os.path.relpath(p, img_dir) for p, n in zip(paths, norm) if n not in used_n]
+    return sorted(out)
+
+
 def save():
     global _target_state
+    for f in unused_theme_maps(_img, set(_assets)):
+        print(f"  ⚠ 已產出但簡報未引用的主題圖：{f}（確認是否該放進對應頁面）")
     if _missing_pics:
         for pg, nm in _missing_pics[:10]:
             print(f"  ✖ 第{pg}頁缺圖：{nm}")
