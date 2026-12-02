@@ -318,7 +318,9 @@ def test_skill_template_passes_all_save_gates(tmp_path):
     shutil.copy(tpl, tmp_path / "build_deck.py")
     img = tmp_path / "圖檔_maxmap" / "S001_S001宗基地"
     img.mkdir(parents=True)
-    Image.new("RGB", (141, 100), "white").save(img / "正射套疊.png")
+    for th in ("正射套疊", "國土利用調查", "權屬"):          # 範本引用的主題圖（2026-12-02 拆頁後）
+        Image.new("RGB", (141, 100), "white").save(img / f"{th}.png")
+    Image.new("RGB", (141, 100), "white").save(tmp_path / "圖檔_maxmap" / "001_案名_區位圖.png")
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "scripts"))
     r = subprocess.run([sys.executable, "-X", "utf8", str(tmp_path / "build_deck.py")],
                        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
