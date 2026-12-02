@@ -432,6 +432,11 @@ def version_gate(case_dir: str, units: dict, scope_hash: str) -> list[str]:
                 diff.append("基地圖資")
             if os.path.exists(_cz.RULE_LIB_CSV) and _cz._sha(_cz.RULE_LIB_CSV)[:16] != fp["規則庫雜湊"]:
                 diff.append("規則庫")
+            # 觸發條件結構（2026-12-02 起記入指紋；舊結果沒有此鍵則不比）
+            if fp.get("觸發條件雜湊") is not None and (
+                    _cz._sha(_cz.TRIGGER_JSON)[:16] if os.path.exists(_cz.TRIGGER_JSON) else ""
+            ) != fp["觸發條件雜湊"]:
+                diff.append("規則庫觸發條件")
             for cl, h in (fp["清單雜湊"] or {}).items():
                 p = os.path.join(_cz.CFG_DIR, cl + ".yaml")
                 if not os.path.exists(p) or _cz._sha(p)[:16] != h:

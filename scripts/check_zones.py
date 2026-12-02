@@ -26,7 +26,8 @@ YAML 項目類型：
 
 適用與否（見 applicability()）：清單 YAML 有「適用條件」用它，否則依「規則編號」讀規則庫的
 觸發條件結構（config/規則庫快取/觸發條件結構.json，sync_rule_library.py 同步）。條件不成立 →
-判「不適用」，不計入 △／╳；規則庫標「須人工判斷」者，觸及時改判須人工確認。
+判「不適用」，不計入 △／╳；規則庫的「須人工判斷」只當提醒附在該項，不改變判定（2026-12-02 使用者定案）。
+辦理路徑由清單檔頭「申請方向」＋基地面積比 LUR-011 規模門檻算出（case_profile）。
 
 引擎內建的教訓（皆本專案實錯）：
   ・逐圖層印**檔案日期**，逾「陳舊警告_年」（預設 3 年）即警告
@@ -430,6 +431,94 @@ def _layer_hit(decl, sub, county, item, log):
     return hit
 
 
+def _as_list(v) -> list:
+    if v is None or v == "":
+        return []
+    return [str(x).strip() for x in (v if isinstance(v, (list, tuple)) else [v])]
+
+
+FIXED_ROUTES = ("容許使用", "臨時使用", "都計變更", "興辦事業計畫變更", "農村社區土地重劃")
+SCALE_RULE = "LUR-011"      # 管制規則§11：申請開發達一定規模應辦使用分區變更（＝開發許可）
+
+
+def load_scale_thresholds(path: str = TRIGGER_JSON) -> list:
+    """LUR-011 依用途的規模門檻（知識庫提供，欄位「規模門檻」）→ [{用途:[…], 面積_公頃, 門檻方向, 須人工判斷}]。
+    尚未提供時回空清單（辦理路徑即無法由面積判定）。"""
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    for r in data.get("rules", []):
+        if r.get("rule_id") == SCALE_RULE and r.get("status", "active") == "active":
+            return (r.get("觸發條件_結構") or {}).get("規模門檻") or []
+    return []
+
+
+def _scale_route(uses: list, ha: float, thresholds: list) -> tuple[str | None, str]:
+    """非都市土地變更：面積與§11 門檻比較 → (開發許可／變更編定／None, 說明)。"""
+    if not thresholds:
+        return None, f"規則庫尚無 {SCALE_RULE} 規模門檻，辦理路徑無法由面積判定"
+    if not uses:
+        return None, "用途類別未宣告，辦理路徑無法判定"
+
+    def _find(u):
+        return next((t for t in thresholds if u in _as_list(t.get("用途"))), None) \
+            or next((t for t in thresholds if "其他" in _as_list(t.get("用途"))), None)
+    hits = {u: _find(u) for u in uses}
+    if any(h is None for h in hits.values()):
+        return None, f"{SCALE_RULE} 無「{'／'.join(u for u, h in hits.items() if h is None)}」或「其他」門檻，辦理路徑無法判定"
+    if len({(h["面積_公頃"], h.get("門檻方向", "達")) for h in hits.values()}) > 1:   # 多種用途、門檻不同
+        return None, (f"用途類別有 {len(uses)} 種（{'／'.join(uses)}）且門檻不同，"
+                      "請以 --用途類別 指定當案定位，辦理路徑無法判定")
+    use, hit = next(iter(hits.items()))
+    if hit.get("固定路徑"):            # 依法不比規模（如特定工廠另有專法），由知識庫標示
+        return hit["固定路徑"], f"{use}依 {SCALE_RULE} 規模門檻表標示固定走{hit['固定路徑']}" + (
+            f"（{hit['說明']}）" if hit.get("說明") else "")
+    th = float(hit["面積_公頃"])
+    word = hit.get("門檻方向", "達")
+    over = ha > th if word == "逾" else ha >= th
+    route = "開發許可" if over else "變更編定"
+    why = (f"基地 {ha:.4f} 公頃，{'' if over else '未'}{word}{use if use in _as_list(hit.get('用途')) else '其他開發'}"
+           f" {th:g} 公頃（{SCALE_RULE}）→ {route}")
+    if hit.get("須人工判斷"):
+        why += f"；{hit['須人工判斷']}須人工確認"
+    return route, why
+
+
+def case_profile(cfgs: dict, ha: float = 0.0, use_override=None,
+                 thresholds: list | None = None) -> tuple[list, list, list]:
+    """本次檢核的辦理路徑、用途類別（2026-12-02 使用者定案的評估順序）：
+    清單檔頭寫「申請方向」與「用途類別」→ 申請方向為容許使用／臨時使用／都計變更／興辦事業計畫變更／
+    農村社區土地重劃者即為辦理路徑；「非都市土地變更」則以基地面積比較 LUR-011 依用途的規模門檻，
+    決定開發許可或變更編定。用途類別可由 --用途類別 指定當案定位（清單列多種時必須指定）。
+    回 (辦理路徑, 用途類別, 說明與提醒)。路徑判不出時為空清單（含該鍵的規則改為照常檢核）。"""
+    dirs, uses, notes = [], [], []
+    for c in cfgs.values():
+        for v in _as_list(c.get("申請方向")):
+            if v not in dirs:
+                dirs.append(v)
+        for v in _as_list(c.get("用途類別")):
+            if v not in uses:
+                uses.append(v)
+    if use_override:
+        uses = _as_list(use_override)
+    paths = [d for d in dirs if d in FIXED_ROUTES]
+    if "非都市土地變更" in dirs:
+        thresholds = load_scale_thresholds() if thresholds is None else thresholds
+        route, why = _scale_route(uses, ha, thresholds)
+        notes.append(why)
+        if route is None and "_共通_開發許可" in cfgs:
+            route = "開發許可"
+            notes.append("有加跑 _共通_開發許可，暫以開發許可判斷")
+        if route and route not in paths:
+            paths.append(route)
+        if route == "開發許可" and "_共通_開發許可" not in cfgs:
+            notes.append("⚠ 判定走開發許可，但本次未加跑 _共通_開發許可")
+        if route == "變更編定" and "_共通_開發許可" in cfgs:
+            notes.append("⚠ 判定走變更編定，但本次加跑了 _共通_開發許可，請確認申請方向")
+    return paths, uses, notes
+
+
 def _cond_ok(cond: dict, site_gdf, tot, county, item, log):
     """單組適用條件（各鍵全部成立）→ (成立 True／不成立 False／無法判定 None, 說明, 符合的宗地)。"""
     from shp_trust_utils import F_ZONE, F_LTYPE
@@ -437,6 +526,16 @@ def _cond_ok(cond: dict, site_gdf, tot, county, item, log):
     if cond.get("_不屬樣態"):
         return False, cond["_不屬樣態"], sub
     why = [cond["_樣態依據"]] if cond.get("_樣態依據") else []
+    for key, label, case in (("_路徑含", "辦理路徑", item.get("_案件辦理路徑")),
+                             ("_用途含", "用途", item.get("_案件用途"))):
+        if key in cond:
+            want = _as_list(cond[key])
+            if not case:
+                return None, f"清單未宣告{label}，無法比對規則庫「{'／'.join(want)}」", sub
+            hit = [v for v in case if v in want]
+            if not hit:
+                return False, f"本案{label}為{'／'.join(case)}，非「{'／'.join(want)}」", sub
+            why.append(f"{label}＝{'／'.join(hit)}")
     ha = tot / 10000
     for key, cmp_, word in (("面積達_公頃", lambda h, t: h >= t, "達"),
                             ("面積逾_公頃", lambda h, t: h > t, "逾"),
@@ -512,6 +611,11 @@ def _rule_cond(c: dict) -> tuple[dict, list]:
     for k in ("山坡地", "農地重劃"):
         if k in c:
             out[k] = str(c[k]) == "是"
+    # 2026-12-02 共用 repo 4586139 定案：辦理路徑（7 種）、用途（23 種）→ 比對清單檔頭「辦理路徑」「用途類別」
+    if c.get("辦理路徑"):
+        out["_路徑含"] = c["辦理路徑"]
+    if c.get("用途"):
+        out["_用途含"] = c["用途"]
     for k in ("開發樣態", "山坡地可利用限度"):
         if c.get(k):
             manual.append(k)
@@ -527,7 +631,7 @@ def rule_groups(rule_ids, triggers: dict, declared: dict | None = None, paths: d
 
     declared＝清單頂層「開發樣態認定」{rule_id: 說明}（2026-12-01 使用者裁示：開發樣態依申請目的
     自動判斷，不再問人）。說明以「不屬」開頭 → 該規則不適用；其他值 → 開發樣態已認定、不再須人工判斷
-    （該規則若還有其他程式判不了的鍵，如山坡地可利用限度，仍須人工確認）。未宣告者照規格須人工確認。
+    （該規則若還有其他程式判不了的鍵，如山坡地可利用限度，仍附提醒）。未宣告者附規則庫的須人工判斷提醒。
 
     paths＝清單頂層「辦理路徑認定」{rule_id: 路徑}（2026-12-02 使用者同意）：規則庫須人工判斷只問辦理路徑
     與所在環敏等級時用；宣告後不再須人工判斷，所在等級由本項套疊命中與否決定（只宣告在套疊二級環敏圖層的清單）。
@@ -576,11 +680,14 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
     YAML：一組條件或多組條件清單（任一組成立即適用），鍵：面積達／逾／未達_公頃、使分含、使類含、
     使分空白、使分非空白、山坡地、農地重劃。
     回 (狀態, 說明, 符合的宗地, 須人工判斷)：狀態 True 適用／False 不適用／None 無法判定（照常檢核）。
-    規則庫的「須人工判斷」或程式判不了的鍵（開發樣態等）→ 條件成立也只能判須人工確認（規格）。
+    規則庫的「須人工判斷」或程式判不了的鍵（開發樣態等）→ 第四個回傳值，run_item 只當提醒、不改判。
     """
     conds = item.get("適用條件")
     if conds:
-        groups = [("", c, "") for c in (conds if isinstance(conds, list) else [conds])]
+        # YAML 也可寫「辦理路徑」「用途類別」（2026-12-02），對到本案推算的辦理路徑／用途類別
+        ren = {"辦理路徑": "_路徑含", "用途類別": "_用途含"}
+        groups = [("", {ren.get(k, k): v for k, v in c.items()}, "")
+                  for c in (conds if isinstance(conds, list) else [conds])]
     else:
         triggers = load_triggers() if triggers is None else triggers
         groups = rule_groups(normalize_rule_ids(item.get("規則編號")), triggers,
@@ -602,14 +709,14 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
 
 
 def run_item(item, site_gdf, su, tot, sites, county, log, results):
-    """檢核一項；適用條件成立但規則庫標「須人工判斷」者，觸及時改判須人工確認（trigger_structure 規格）。"""
+    """檢核一項。規則庫的「須人工判斷」只當提醒附在該項，不改變判定
+    （2026-12-02 使用者定案：該欄多為套疊判法說明或但書提醒，改判須人工確認會把 ╳ 稀釋掉；
+    作用同 YAML「翻轉條件」）。"""
     n0 = len(results)
     _run_item(item, site_gdf, su, tot, sites, county, log, results)
     for r in results[n0:]:
         if r.get("須人工判斷") and r.get("判定") in ("╳", "△"):
-            r["原判定"] = r["判定"]
-            r["判定"] = "須人工確認（規則庫：須人工判斷）"
-            log.append(f"    → {r['名稱']}：適用條件成立，{r['須人工判斷']} → 須人工確認")
+            log.append(f"    ⚠ {r['名稱']}（{r['判定']}）規則庫提醒：{r['須人工判斷']}")
 
 
 def _run_item(item, site_gdf, su, tot, sites, county, log, results):
@@ -964,8 +1071,15 @@ def _run(site, a, sites):
         p = os.path.join(CFG_DIR, cl + ".yaml")
         if not os.path.exists(p):
             raise SystemExit(f"找不到檢核清單：{p}")
-        cfg = yaml.safe_load(io.open(p, encoding="utf-8"))
-        loaded_cfgs[cl] = cfg
+        loaded_cfgs[cl] = yaml.safe_load(io.open(p, encoding="utf-8"))
+    case_paths, case_uses, prof_notes = case_profile(loaded_cfgs, tot / 10000,
+                                                     getattr(a, "用途類別", None))
+    if case_paths or case_uses or prof_notes:
+        log.append(f"本案辦理路徑：{'／'.join(case_paths) or '未判定'}；用途類別：{'／'.join(case_uses) or '未宣告'}")
+        log += [f"    {n}" for n in prof_notes]
+        log.append("")
+    for cl in a.checklist:
+        cfg = loaded_cfgs[cl]
         log.append(f"== {cfg.get('用途', cl)} ==（{cl}.yaml"
                    f"{('，' + cfg['法源版本']) if cfg.get('法源版本') else ''}）")
         # ★ 法源版本陳舊警告（2026-08-06 建，仿圖資的「陳舊警告_年」機制）：
@@ -984,11 +1098,16 @@ def _run(site, a, sites):
                 log.append(f"    ⚠ 法源查核日期格式錯誤：{chk_date}（應為 YYYY-MM-DD）")
         else:
             log.append("    ？ 本清單未標 法源查核日期，無法判斷法源是否過舊")
+        # 辦理路徑認定：dict {rule_id: 路徑}，或清單 [rule_id…]＝路徑取本案檔頭「辦理路徑」（2026-12-02）
+        dpath = cfg.get("辦理路徑認定")
+        if isinstance(dpath, list):
+            dpath = {r: "／".join(case_paths) for r in dpath} if case_paths else None
         for item in cfg.get("檢核項目", []):
+            item = {**item, "_案件辦理路徑": case_paths, "_案件用途": case_uses}
             if cfg.get("開發樣態認定"):
-                item = {**item, "_開發樣態認定": cfg["開發樣態認定"]}
-            if cfg.get("辦理路徑認定"):
-                item = {**item, "_辦理路徑認定": cfg["辦理路徑認定"]}
+                item["_開發樣態認定"] = cfg["開發樣態認定"]
+            if dpath:
+                item["_辦理路徑認定"] = dpath
             run_item(item, site, su, tot, sites, county, log, results)
         log.append("")
 
@@ -1057,9 +1176,12 @@ def geom_hash(site) -> str:
     return h.hexdigest()[:16]
 
 
-def fingerprint(unit, keys, site, scope_hash, joined, checklists) -> dict:
-    """單元檢核結果的輸入指紋（2026-12-01 分析單元登記重新設計第二、四處）。"""
+def fingerprint(unit, keys, site, scope_hash, joined, checklists, use_override=None) -> dict:
+    """單元檢核結果的輸入指紋（2026-12-01 分析單元登記重新設計第二、四處）。
+    2026-12-02 加：觸發條件雜湊（適用判定依它）、指定用途類別（--用途類別，影響辦理路徑）。"""
     return {"單元": unit, "地號": sorted(keys), "基地來源": os.path.abspath(joined),
+            "觸發條件雜湊": _sha(TRIGGER_JSON)[:16] if os.path.exists(TRIGGER_JSON) else "",
+            "指定用途類別": _as_list(use_override),
             "基地幾何雜湊": geom_hash(site), "範圍確認雜湊": scope_hash,   # 整案確認，供追溯
             "單元範圍雜湊": __import__("scope_decision").unit_scope_hash(unit, keys),   # 版本閘門比這個（R8-1）
             "規則庫雜湊": _sha(RULE_LIB_CSV)[:16] if os.path.exists(RULE_LIB_CSV) else "",
@@ -1084,6 +1206,8 @@ def main():
                     help="config/檢核清單/ 下的 yaml 名（免副檔名，可多份）")
     ap.add_argument("--sites", default=None, help="案場面 shp（有則逐案場輸出）")
     ap.add_argument("--out", default=None, help="案件資料夾（預設＝基地 shp 上兩層）")
+    ap.add_argument("--用途類別", dest="用途類別", nargs="+", default=None,
+                    help="指定當案用途類別（清單列多種定位時必填，如養生村：住宅社區 或 社會福利設施）")
     ap.add_argument("--unit", default=None, help="只跑某一個已確認的分析單元")
     ap.add_argument("--all-units", action="store_true", help="逐一跑全部已確認的分析單元")
     a = ap.parse_args()
@@ -1125,7 +1249,7 @@ def main():
             continue
         site = site_all[mask].copy()
         log, results, bad = _run(site, a, sites)
-        fp = fingerprint(u, got, site, shash, a.joined, a.checklist)
+        fp = fingerprint(u, got, site, shash, a.joined, a.checklist, a.用途類別)
         log.insert(0, f"分析單元：{u}（{len(got)} 筆；範圍確認雜湊 {shash}）")
         for r in results:
             r["用途"] = "正式"
