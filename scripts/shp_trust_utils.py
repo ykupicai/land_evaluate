@@ -25,6 +25,16 @@ _HYPHEN_LIKE = "－—–ー﹣‐‑之"
 _FW_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
 
 
+def attr_str(v) -> str:
+    """欄位值 → 乾淨字串（None／QGIS NULL／nan → 空字串）。
+    QVariant NULL 經 str() 會變成字面「NULL」，被當成縣市、地號、名稱送出或標上圖面
+    （2026-12-02 龍崎案國土功能分區查詢因此中止）；讀 QGIS／shp 屬性一律經此函式。"""
+    if v is None:
+        return ""
+    s = str(v).strip()
+    return "" if s in ("NULL", "None", "nan", "NaN") else s
+
+
 def find_county_shp(county: str, directory) -> str | None:
     """本機縣市地籍檔：保留原名優先與臺／台備援順序。"""
     for name in (county, county.replace("臺", "台"), county.replace("台", "臺")):

@@ -36,6 +36,7 @@ import build_layout as sheet  # noqa: E402
 import district_line  # noqa: E402
 import overlay_placement as op  # noqa: E402
 from nlsc_wmts import build_basemap  # noqa: E402
+from shp_trust_utils import attr_str  # noqa: E402
 
 CRS = "EPSG:3826"
 EXPORT_DPI = 300
@@ -91,7 +92,7 @@ def main():
         for n in names:
             i = site.fields().indexFromName(n)
             if i >= 0 and feat[i] not in (None, ""):
-                return str(feat[i]).strip()
+                return attr_str(feat[i])
         return ""
 
     f0 = next(iter(site.getFeatures()))
@@ -280,7 +281,7 @@ def main():
         print(f"  ⚠ 底圖(EMAP2)失敗：{type(exc).__name__}: {exc}")
 
     idx_ln = site.fields().indexFromName("地號")
-    lns = [str(f[idx_ln]).strip() for f in site.getFeatures()] if idx_ln >= 0 else []
+    lns = [attr_str(f[idx_ln]) for f in site.getFeatures()] if idx_ln >= 0 else []
     pnote = sheet.parcel_note(section, lns[0] if lns else "", len(lns))
 
     # 行政區界（`<案>/行政區界/行政區界.shp` 存在才畫；沒有就完全不影響既有行為）

@@ -70,6 +70,7 @@ import build_layout as sheet  # noqa: E402
 import district_line
 import overlay_placement as op  # noqa: E402
 from nlsc_wmts import build_basemap  # noqa: E402
+from shp_trust_utils import attr_str  # noqa: E402
 
 CRS = "EPSG:3826"
 DPI = 300
@@ -377,7 +378,7 @@ def main() -> int:
         return str(f0[i]).strip() if i >= 0 and f0[i] not in (None, "") else ""
 
     i_ln = lyr_site.fields().indexFromName("地號")
-    lns = [str(f[i_ln]).strip() for f in lyr_site.getFeatures()] if i_ln >= 0 else []
+    lns = [attr_str(f[i_ln]) for f in lyr_site.getFeatures()] if i_ln >= 0 else []
     pnote = sheet.parcel_note(fld("段"), lns[0] if lns else "", len(lns))
 
     img_dir = case_dir / "圖檔_maxmap"

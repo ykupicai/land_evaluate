@@ -52,6 +52,7 @@ from env_color_assign import assign_layer_colors, is_full_coverage  # noqa: E402
 from env_registry import (  # noqa: E402
     DEFAULT_ALPHA, GENERIC_PALETTE, REGISTRY, resolve_layer,
 )
+from shp_trust_utils import attr_str  # noqa: E402
 
 
 def hatch_symbol(rgb, angle: float = 45.0, spacing: float = 5.0,
@@ -299,7 +300,7 @@ def main():
             for n in names:
                 i = site.fields().indexFromName(n)
                 if i >= 0 and feat[i] not in (None, ""):
-                    return str(feat[i]).strip()
+                    return attr_str(feat[i])
             return ""
         picked = [f for f in site.getFeatures()
                   if ema.in_site(site_keys, _val(f, "地段名稱", "段"), _val(f, "地號"))]
@@ -317,7 +318,7 @@ def main():
         for n in names:
             i = site.fields().indexFromName(n)
             if i >= 0 and feat[i] not in (None, ""):
-                return str(feat[i]).strip()
+                return attr_str(feat[i])
         return ""
 
     f0 = next(iter(site.getFeatures()))
@@ -462,7 +463,7 @@ def main():
 
     # 涵蓋地號（沿用 build_layout 的收合寫法）
     idx_ln = site.fields().indexFromName("地號")
-    lns = [str(f[idx_ln]).strip() for f in site.getFeatures()] if idx_ln >= 0 else []
+    lns = [attr_str(f[idx_ln]) for f in site.getFeatures()] if idx_ln >= 0 else []
     pnote = sheet.parcel_note(section, lns[0] if lns else "", len(lns))
 
     # 行政區界（`<案>/行政區界/行政區界.shp` 存在才畫；沒有就完全不影響既有行為）

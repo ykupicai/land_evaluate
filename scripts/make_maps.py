@@ -305,12 +305,7 @@ def sanitize(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "-", str(name)).strip("-")
 
 
-def attr_str(v) -> str:
-    """shp 屬性 → 乾淨字串（NULL/None → 空字串）。"""
-    if v is None:
-        return ""
-    s = str(v).strip()
-    return "" if s in ("NULL", "None", "nan") else s
+from shp_trust_utils import attr_str  # noqa: E402,F401  （2026-12-02 移到共用模組）
 
 
 def landno_text(mother, child) -> str:
@@ -1256,7 +1251,7 @@ def site_area_labels(l_red: QgsVectorLayer, reg_idx: dict, geom: QgsGeometry,
             g = f.geometry()
             if g.intersection(part).area() < 0.5:          # 只算落在這一塊的宗地
                 continue
-            entries.append((str(f[idx_no]).strip() if idx_no >= 0 else "", g.area()))
+            entries.append((attr_str(f[idx_no]) if idx_no >= 0 else "", g.area()))
         total, n_geo, n = _al.sum_registered(entries, reg_idx)
         txt = _al.area_label_text(total, n_geo, n, total_mode=total_mode,
                                   force_total=force_total, n_total_parts=n_total_parts)

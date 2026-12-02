@@ -28,6 +28,7 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 from qgis.PyQt.QtGui import QColor, QFont
+from shp_trust_utils import attr_str  # noqa: E402
 
 CRS = "EPSG:3826"
 LINE_RGB = "90,0,110,255"      # 深紫：與基地紅框、都市計畫界線（洋紅）都區隔得開
@@ -79,7 +80,7 @@ def district_layers(case_dir, project, keep_alive: list, extent: QgsRectangle,
     dp = pts.dataProvider()
     i_name = lyr.fields().indexFromName("區名")
     for f in lyr.getFeatures(QgsFeatureRequest().setFilterRect(extent)):
-        name = str(f[i_name]).strip() if i_name >= 0 else ""
+        name = attr_str(f[i_name]) if i_name >= 0 else ""
         if not name:
             continue
         g = f.geometry().intersection(frame)

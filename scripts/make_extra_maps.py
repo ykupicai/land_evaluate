@@ -80,6 +80,7 @@ BREED_DEFAULT = str(resource_path('breed_shp'))
 # 權屬配色與分色實作集中在 ownership_style（make_maps 權屬主題共用同一份，
 # 不可各自複製——兩份必然分岔）。此處僅 re-export 供既有引用者沿用。
 from ownership_style import OWNER_STYLE, OWNER_UNKNOWN, style_by_owner  # noqa: E402,F401
+from shp_trust_utils import attr_str  # noqa: E402
 
 
 def label_field(lyr, field, size=11, line=False):
@@ -171,14 +172,14 @@ def main():
         for n in names:
             i = site.fields().indexFromName(n)
             if i >= 0 and feat[i] not in (None, ""):
-                return str(feat[i]).strip()
+                return attr_str(feat[i])
         return ""
 
     f0 = next(iter(site.getFeatures()))
     loc = fld(f0, "縣市名稱", "縣市") + fld(f0, "鄉鎮市區", "鄉鎮區", "鄉鎮")
     section = re.sub(r"^\[\d+\]", "", fld(f0, "地段名稱", "段"))
     i_ln = site.fields().indexFromName("地號")
-    lns = [str(f[i_ln]).strip() for f in site.getFeatures()] if i_ln >= 0 else []
+    lns = [attr_str(f[i_ln]) for f in site.getFeatures()] if i_ln >= 0 else []
     pnote = sheet.parcel_note(section, lns[0] if lns else "", len(lns))
 
     geom = QgsGeometry.unaryUnion([f.geometry() for f in site.getFeatures()])

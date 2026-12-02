@@ -72,6 +72,7 @@ from shp_trust_utils import (  # noqa: E402
     normalize_landno, read_dbf, shp_get, shp_norm_city,
 )
 from zone_utils import extract_zones_from_text, normalize_zone  # noqa: E402
+from shp_trust_utils import attr_str  # noqa: E402
 
 
 def _load_nluz():
@@ -250,8 +251,8 @@ def local_zone_lookup(parcels: list[dict], base_shp: Path, neigh_shp: Path,
         i_ln = next((fld.indexOf(k) for k in _FL if fld.indexOf(k) >= 0), -1)
         i_seg = next((fld.indexOf(k) for k in _FS if fld.indexOf(k) >= 0), -1)
         for f in lyr.getFeatures():
-            landno = str(f[i_ln]).strip() if i_ln >= 0 else ""
-            seg = str(f[i_seg]).strip() if i_seg >= 0 else ""
+            landno = attr_str(f[i_ln]) if i_ln >= 0 else ""
+            seg = attr_str(f[i_seg]) if i_seg >= 0 else ""
             if not landno:
                 continue
             key = (seg, landno)
@@ -415,8 +416,8 @@ def main():
                 i_ln = next((fld.indexOf(k) for k in F_LANDNO if fld.indexOf(k) >= 0), -1)
                 i_seg = next((fld.indexOf(k) for k in F_SEG if fld.indexOf(k) >= 0), -1)
                 for f in lyr.getFeatures():
-                    landno = str(f[i_ln]).strip() if i_ln >= 0 else ""
-                    seg = str(f[i_seg]).strip() if i_seg >= 0 else ""
+                    landno = attr_str(f[i_ln]) if i_ln >= 0 else ""
+                    seg = attr_str(f[i_seg]) if i_seg >= 0 else ""
                     # ⚠ f.geometry() 要深拷貝才能存進 dict 供本迴圈之外使用，否則
                     # provider 釋放後變成懸空參照，qgs.exitQgis() 時直接崩潰
                     # exit code 5（2026-08-06 smoke test 實踩，同 CLAUDE.md 記錄的
