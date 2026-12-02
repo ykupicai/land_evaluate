@@ -158,20 +158,37 @@ def read_parcels_in_extent(shp_path: Path, tag: str, rect) -> list[dict]:
         return next((fld.indexOf(k) for k in keys if fld.indexOf(k) >= 0), -1)
 
     i_c, i_t, i_s, i_l = idx(F_COUNTY), idx(F_TOWN), idx(F_SEG), idx(F_LANDNO)
-    out, seen = [], set()
+    out, seen, skipped = [], set(), []
     for f in lyr.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
-        county = shp_norm_city(str(f[i_c]).strip() if i_c >= 0 else "")
-        town = str(f[i_t]).strip() if i_t >= 0 else ""
-        seg = str(f[i_s]).strip() if i_s >= 0 else ""
-        landno = str(f[i_l]).strip() if i_l >= 0 else ""
+        county = shp_norm_city(_attr(f, i_c))
+        town, seg, landno = _attr(f, i_t), _attr(f, i_s), _attr(f, i_l)
         if not (county and town and seg and landno):
+            skipped.append(f"{seg or '?'}{landno or '?'}")
             continue
         if (seg, landno) in seen:
             continue
         seen.add((seg, landno))
         out.append({"縣市": county, "鄉鎮市區": town, "地段名稱": seg,
                     "地號": landno, "標記": tag})
+    if skipped:
+        print(f"[nluz] {tag}：{len(skipped)} 筆缺縣市／鄉鎮／段／地號（多為未登錄地），不送查、"
+              f"出圖沿用本機面圖層：{'、'.join(skipped[:10])}{' 等' if len(skipped) > 10 else ''}",
+              flush=True)
     return out
+
+
+_NULLS = {"", "NULL", "None", "nan", "NaN"}
+
+
+def _attr(f, i) -> str:
+    """QGIS 欄位值 → 字串；QVariant NULL 經 str() 會變成字面「NULL」，一律視為空值
+    （2026-12-02 龍崎案：未登錄地 9999-400／9999-522 無縣市，被當成縣市「NULL」送查，
+    nluz 取不到 layerToken 整步中止，已查完的 554 筆一併作廢）。"""
+    if i < 0:
+        return ""
+    v = f[i]
+    s = "" if v is None else str(v).strip()
+    return "" if s in _NULLS else s
 
 
 def query_nluz(parcels: list[dict], case_dir: Path, overwrite: bool) -> dict:
@@ -183,6 +200,7 @@ def query_nluz(parcels: list[dict], case_dir: Path, overwrite: bool) -> dict:
         by_county.setdefault(p["縣市"], []).append(p)
 
     merged: dict[tuple, dict] = {}
+    failed: list[str] = []
     for county, plist in by_county.items():
         tmp_roster = case_dir / f"_nluz_roster_{county}.csv"
         with io.open(tmp_roster, "w", encoding="utf-8-sig", newline="") as f:
@@ -195,11 +213,20 @@ def query_nluz(parcels: list[dict], case_dir: Path, overwrite: bool) -> dict:
               f"預估 {len(plist) * 5.5 / 60:.1f} 分鐘）", flush=True)
         ns = Namespace(roster=str(tmp_roster), county=county, out=str(out_csv),
                        limit=None, overwrite=overwrite)
-        nluz_query.cmd_query(ns)
-        with open(out_csv, encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                merged[(row["地段名稱"], row["地號"])] = row
-        tmp_roster.unlink(missing_ok=True)
+        try:
+            nluz_query.cmd_query(ns)
+        except Exception as e:  # noqa: BLE001  單一縣市失敗不可連坐其他縣市與已查結果
+            failed.append(county)
+            print(f"[nluz] ⚠ {county} 查詢失敗（{type(e).__name__}: {e}），"
+                  f"該縣市已查到的部分照樣併入，其餘沿用本機面圖層；重跑會自斷點續查", flush=True)
+        if out_csv.exists():
+            with open(out_csv, encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    merged[(row["地段名稱"], row["地號"])] = row
+        if county not in failed:
+            tmp_roster.unlink(missing_ok=True)
+    if failed:
+        print(f"[nluz] ⚠ 失敗縣市：{'、'.join(failed)}（已併入 {len(merged)} 筆查得結果）", flush=True)
     return merged
 
 
