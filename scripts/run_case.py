@@ -423,6 +423,30 @@ def from_prereq_errors(from_step: str, mode_shp: bool, case_dir: Path,
     return errs
 
 
+def nluz_is_stale(case_dir: Path) -> bool:
+    """逐筆覆蓋.gpkg 不存在，或比基地／鄰地 shp 舊 → 須（重新）查詢。無 ⓪a 基地 shp 的案子不適用。"""
+    base = case_dir / "cadastre" / "基地.shp"
+    if not base.exists():
+        return False
+    ov = case_dir / "國土功能分區" / "逐筆覆蓋.gpkg"
+    if not ov.exists():
+        return True
+    srcs = [p for p in (base, case_dir / "cadastre" / "鄰地.shp") if p.exists()]
+    return any(p.stat().st_mtime > ov.stat().st_mtime for p in srcs)
+
+
+def ensure_nluz_before_maps(case_dir: Path, case: str) -> None:
+    """出圖前先跑國土功能分區逐筆查詢（nluz_landzone.py），讓主題圖套用逐筆查得的分區值。
+    查詢失敗不中斷出圖（退回本機面圖層），但印警告。"""
+    if not nluz_is_stale(case_dir):
+        return
+    ok = _run([QGIS_BAT, REPO / "scripts" / "nluz_landzone.py", "--case", case],
+              label="國土功能分區逐筆查詢（出圖前）", fatal=False)
+    if not ok:
+        print("[run_case] 警告：國土功能分區逐筆查詢失敗，國土功能分區圖將退用本機面圖層；"
+              "查詢恢復後請重跑 nluz_landzone.py 再 --from maps", flush=True)
+
+
 def assessment_followups(case_dir: Path) -> list[str]:
     """依案件既有產物列出基礎製圖後仍待完成的評估階段。
 
@@ -698,6 +722,9 @@ def main():
             _run(cmd, label="00_總區位圖",
                  crash_artifact=case_dir / "00_總區位圖.png")
         elif s == "maps":
+            # 2026-12-02 使用者定案：國土功能分區逐筆查詢一律排在出圖之前，
+            # 圖上才會套用逐筆查得的分區值（安定管寮段重跑測試先出圖後查詢，圖文不一致）。
+            ensure_nluz_before_maps(case_dir, case)
             cmd = [QGIS_BAT, REPO / "scripts" / "make_maps.py", case, "--skip-extract"]
             if mode_shp:
                 cmd += ["--trust-shp", shp]  # maps 需 shp 建 cases（免讀 02）

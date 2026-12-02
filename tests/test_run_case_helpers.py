@@ -534,3 +534,19 @@ def test_law_version_reads_kb_result_without_network(monkeypatch, tmp_path, caps
     assert "乙法" in capsys.readouterr().out
     assert rc.start_law_version_check(tmp_path / "無此檔.csv") is None
     assert called == []
+
+def test_nluz_stale_order(tmp_path):
+    """2026-12-02 使用者定案：國土功能分區逐筆查詢排在出圖之前；覆蓋檔缺或比基地舊即須重查。"""
+    import os, time
+    import run_case as rc
+    assert rc.nluz_is_stale(tmp_path) is False                 # 非 ⓪a 案件不適用
+    (tmp_path / "cadastre").mkdir()
+    base = tmp_path / "cadastre" / "基地.shp"; base.write_text("x")
+    assert rc.nluz_is_stale(tmp_path) is True                  # 尚未查詢
+    (tmp_path / "國土功能分區").mkdir()
+    ov = tmp_path / "國土功能分區" / "逐筆覆蓋.gpkg"; ov.write_text("x")
+    t = time.time()
+    os.utime(base, (t - 100, t - 100)); os.utime(ov, (t, t))
+    assert rc.nluz_is_stale(tmp_path) is False                 # 已查且較新
+    os.utime(base, (t + 100, t + 100))
+    assert rc.nluz_is_stale(tmp_path) is True                  # 基地更新後須重查
