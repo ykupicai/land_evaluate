@@ -80,12 +80,45 @@ def match(findings: list, level: str, kw: str):
     return None
 
 
+CONSOLIDATION_SHP = REPO / "農地重劃區" / "20230505農地重劃區.shp"
+
+
+def base_in_sfa(case_dir: Path):
+    """優良農地判定（2026-12-03 使用者定案）：基地任一宗地屬非都市土地特定農業區 → True（涉及）。
+    否則若有一般農業區宗地位於農地重劃區 → "函詢"（已辦竣重劃者另提示函詢）；其餘 False。讀不到回 None。
+    ⚠ 與全國區域計畫原文不完全一致（優良農地＝符合特定農業區劃定原則、由農業主管機關確認），
+      交付仍以農業主管機關查詢回復為準；判準登記於衍古 _判準登記表。"""
+    shp = case_dir / "cadastre" / "基地.shp"
+    if not shp.exists():
+        return None
+    try:
+        import geopandas as gpd  # noqa: PLC0415
+        df = gpd.read_file(shp)
+    except Exception:  # noqa: BLE001
+        return None
+    if "使分" not in df.columns:
+        return None
+    zone = df["使分"].astype(str)
+    if zone.str.contains("特定農業").any():
+        return True
+    gen = df[zone.str.contains("一般農業")]
+    if not gen.empty and CONSOLIDATION_SHP.exists():
+        try:
+            cz = gpd.read_file(CONSOLIDATION_SHP, bbox=tuple(gen.total_bounds))
+            cz = cz.set_crs(3826) if cz.crs is None else cz.to_crs(gen.crs or 3826)
+            if not cz.empty and cz.intersects(gen.union_all()).any():
+                return "函詢"
+        except Exception:  # noqa: BLE001
+            return "函詢"
+    return False
+
+
 def conclude(pre: str, hit: bool) -> str:
     if pre == "依法免查":
         return "★免查但NGIS命中" if hit else "依法免查"
-    if hit or pre == "有交集":
+    if hit or pre in ("有交集", "使用分區判定屬於"):
         return "涉及"
-    if pre in ("無交集", "NGIS有圖層未命中"):
+    if pre in ("無交集", "NGIS有圖層未命中", "使用分區判定不屬於"):
         return "初步未涉及"
     return "須單一窗口查詢"
 
@@ -158,12 +191,19 @@ def summarize(case_dir: Path, layers: list | None = None) -> list[dict]:
         f = match(findings, lv, ngis_keyword(name))
         if f is not None:
             covered.add(id(f))
+    sfa = base_in_sfa(case_dir)
     rows = []
     for f in findings:
         pre = _pre(f)
         h = hits.get(id(f))
         if pre in ("無圖資", "套疊錯誤") and not h and id(f) in covered:
             pre = "NGIS有圖層未命中"
+        # 優良農地＝特定農業區（2026-12-03 使用者定案）：無圖資，改以基地使用分區判定
+        if (f.get("sub_name") or "") == "優良農地" and sfa is not None:
+            pre = ("使用分區判定屬於" if sfa is True else
+                   "無圖資" if sfa == "函詢" else "使用分區判定不屬於")
+            if sfa == "函詢":
+                f = {**f, "authority": "一般農業區位於農地重劃區，請函詢農業主管機關是否屬優良農地"}
         rows.append({
             "級別": f.get("level"), "題號": f.get("item_no"), "子項": f.get("sub_name") or "",
             "應免查": f.get("eland_status"), "初篩": pre,

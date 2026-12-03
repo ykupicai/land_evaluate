@@ -582,7 +582,10 @@ def _cond_ok(cond: dict, site_gdf, tot, county, item, log):
             if not hit:
                 return False, f"本案{label}為{'／'.join(case)}，非「{'／'.join(want)}」", sub
             why.append(f"{label}＝{'／'.join(hit)}")
-    ha = tot / 10000
+    # 使用者指定申請面積（申請範圍只取宗地一部分、範圍幾何未提供時）→ 面積門檻以它判斷
+    ha = APPLY_HA if APPLY_HA is not None else tot / 10000
+    if APPLY_HA is not None:
+        why.append(f"申請面積依使用者指定 {APPLY_HA:g} 公頃")
     for key, cmp_, word in (("面積達_公頃", lambda h, t: h >= t, "達"),
                             ("面積逾_公頃", lambda h, t: h > t, "逾"),
                             ("面積未達_公頃", lambda h, t: h < t, "未達")):
@@ -755,7 +758,9 @@ def applicability(item, site_gdf, tot, county, log, triggers=None):
 
 
 CASE_DIR = None                       # main() 設定；環敏總表等案件層輸入用
-ENV_LEVEL_RULES = {"LUR-030-1": "第一級", "GEN-009": "第一級", "LUR-030-3": "第二級", "GEN-009-4": "第二級"}
+APPLY_HA = None                       # main() 設定：--申請面積_公頃（適用條件的面積門檻改用它）
+ENV_LEVEL_RULES = {"LUR-030-1": "第一級", "GEN-009": "第一級", "LUR-030-3": "第二級", "GEN-009-4": "第二級",
+                   "ACM-3-1": "第一級"}
 
 
 def env_items_for(rule_ids, case_dir=None) -> dict:
@@ -1212,8 +1217,11 @@ def _run(site, a, sites):
         if not os.path.exists(p):
             raise SystemExit(f"找不到檢核清單：{p}")
         loaded_cfgs[cl] = yaml.safe_load(io.open(p, encoding="utf-8"))
-    case_paths, case_uses, prof_notes = case_profile(loaded_cfgs, tot / 10000,
-                                                     getattr(a, "用途類別", None))
+    case_paths, case_uses, prof_notes = case_profile(
+        loaded_cfgs, APPLY_HA if APPLY_HA is not None else tot / 10000, getattr(a, "用途類別", None))
+    if getattr(a, "辦理路徑", None):     # 使用者指定（如申請範圍只取宗地一部分、面積另計）
+        prof_notes.append(f"辦理路徑由使用者指定為 {'／'.join(a.辦理路徑)}（推算值 {'／'.join(case_paths) or '無'} 不採用）")
+        case_paths = list(a.辦理路徑)
     if case_paths or case_uses or prof_notes:
         log.append(f"本案辦理路徑：{'／'.join(case_paths) or '未判定'}；用途類別：{'／'.join(case_uses) or '未宣告'}")
         log += [f"    {n}" for n in prof_notes]
@@ -1359,6 +1367,12 @@ def main():
     ap.add_argument("--out", default=None, help="案件資料夾（預設＝基地 shp 上兩層）")
     ap.add_argument("--用途類別", dest="用途類別", nargs="+", default=None,
                     help="指定當案用途類別（清單列多種定位時必填，如養生村：住宅社區 或 社會福利設施）")
+    ap.add_argument("--辦理路徑", dest="辦理路徑", nargs="+", default=None,
+                    choices=["變更編定", "開發許可", "容許使用", "臨時使用", "都計變更", "興辦事業計畫變更",
+                             "農村社區土地重劃"],
+                    help="指定本案辦理路徑（申請範圍只取宗地一部分等，面積推算不適用時）")
+    ap.add_argument("--申請面積_公頃", dest="申請面積", type=float, default=None,
+                    help="申請範圍面積（只取宗地一部分且無範圍幾何時）；適用條件與辦理路徑的面積門檻改用此值")
     ap.add_argument("--unit", default=None, help="只跑某一個已確認的分析單元")
     ap.add_argument("--all-units", action="store_true", help="逐一跑全部已確認的分析單元")
     a = ap.parse_args()
@@ -1366,8 +1380,9 @@ def main():
     site_all = gpd.read_file(a.joined, engine="pyogrio")
     sites = gpd.read_file(a.sites, engine="pyogrio") if a.sites else None
     case_dir = a.out or os.path.dirname(os.path.dirname(os.path.abspath(a.joined)))
-    global CASE_DIR
+    global CASE_DIR, APPLY_HA
     CASE_DIR = case_dir
+    APPLY_HA = a.申請面積
     # 評估範圍（2026-12-01 使用者裁示＋分析單元登記重新設計）：正式檢核**逐分析單元**、只拿該單元的地號計算；
     # 範圍未確認時只能做初步辨識，輸出到 檢核/_初步辨識/、標用途、以非零碼結束
     import scope_decision as _sd
@@ -1404,6 +1419,8 @@ def main():
         site = site_all[mask].copy()
         log, results, bad = _run(site, a, sites)
         fp = fingerprint(u, got, site, shash, a.joined, a.checklist, a.用途類別)
+        fp["指定辦理路徑"] = list(a.辦理路徑 or [])
+        fp["指定申請面積_公頃"] = a.申請面積
         log.insert(0, f"分析單元：{u}（{len(got)} 筆；範圍確認雜湊 {shash}）")
         for r in results:
             r["用途"] = "正式"
