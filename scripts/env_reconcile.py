@@ -67,41 +67,97 @@ def _level(name: str) -> str:
     return {"1": "一", "2": "二", "3": "三"}.get(m[1], m[1]) if m else ""
 
 
-def check_record(record, csv_sha: str, csv_sites: set) -> str:
+REQUIRED_LEVELS = ("一級", "二級")
+RECORD_VERSION = 2
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_COUNTS = ("identify筆數", "命中數", "缺幾何", "門檻過濾")
+
+
+def _is_count(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _is_time(v) -> bool:
+    from datetime import datetime
+    try:
+        return isinstance(v, str) and bool(datetime.fromisoformat(v))
+    except ValueError:
+        return False
+
+
+def check_record(record, csv_sha: str, csv_sites: set, shp_sha: str | None = None) -> str:
     """驗 環敏NGIS_查詢紀錄.json（ngis_sensitive.py 最後寫入）→ 空字串＝完整，否則回不明原因。
 
-    完整的條件（2026-12-01 根因重新設計，見 docs/superpowers/specs/2026-12-01-複查根因重新設計.md）：
-    格式正確；應查層級含一級、二級；每個「案場 × 應查層級」恰好一筆且狀態為「已查有命中／已查零命中」；
-    紀錄的案場集合等於 CSV 的案場集合；紀錄綁定的 CSV 雜湊等於目前 CSV。"""
+    完整的條件（2026-12-01 根因重新設計；2026-12-03 R6-1 定版 schema 第 2 版）：
+    ・頂層：版本＝2、批次狀態＝完成、run_id 非空、批次時間為 ISO 時間、應查層級恰為一級＋二級（不重複）、
+      圖層範圍非空、min_area 為有限非負數、基地shp_sha256 與 環敏NGIS_csv_sha256 為 64 碼小寫雜湊、紀錄為非空串列；
+    ・逐列：案場非空、層級屬應查層級（未知層級一律拒絕）、時間為 ISO 時間、狀態為已查有命中／已查零命中、
+      四個計數為非負整數，且與狀態相符（有命中→命中數≥1；零命中→命中數＝0；缺幾何須為 0）；
+    ・每個「案場 × 應查層級」恰好一筆；案場集合等於 CSV 案場集合；CSV 雜湊等於目前 CSV；
+      有給 shp_sha（目前基地 shp 的雜湊）時須等於紀錄的基地雜湊。"""
     if record is None:
         return f"沒有 {RECORD_FILE}（舊版產出或查詢中斷），請重跑 ngis_sensitive.py"
     if not isinstance(record, dict) or not isinstance(record.get("紀錄"), list):
         return f"{RECORD_FILE} 格式不合"
+    if record.get("版本") != RECORD_VERSION:
+        return f"{RECORD_FILE} 版本不符（{record.get('版本')!r}，需 {RECORD_VERSION}；舊版紀錄請重跑 ngis_sensitive.py）"
+    if record.get("批次狀態") != "完成":
+        return f"{RECORD_FILE} 批次狀態為 {record.get('批次狀態')!r}（查詢中斷或失敗）：{record.get('錯誤', '')}"
     need = record.get("應查層級")
-    if not isinstance(need, list) or not {"一級", "二級"} <= set(map(str, need)):
-        return f"{RECORD_FILE} 的應查層級不完整：{need}"
-    if record.get("環敏NGIS_csv_sha256") != csv_sha:
+    if not isinstance(need, list) or len(need) != len(set(map(str, need))) \
+            or set(map(str, need)) != set(REQUIRED_LEVELS):
+        return f"{RECORD_FILE} 的應查層級不完整或有不明層級：{need}"
+    if not isinstance(record.get("run_id"), str) or not record["run_id"].strip():
+        return f"{RECORD_FILE} 缺 run_id"
+    if not _is_time(record.get("批次時間")):
+        return f"{RECORD_FILE} 批次時間缺漏或格式錯誤：{record.get('批次時間')!r}"
+    if not isinstance(record.get("圖層範圍"), str) or not record["圖層範圍"].strip():
+        return f"{RECORD_FILE} 缺圖層範圍"
+    ma = record.get("min_area")
+    if isinstance(ma, bool) or not isinstance(ma, (int, float)) or not math.isfinite(ma) or ma < 0:
+        return f"{RECORD_FILE} 的 min_area 不合理：{ma!r}"
+    for k in ("基地shp_sha256", "環敏NGIS_csv_sha256"):
+        if not isinstance(record.get(k), str) or not _SHA.match(record[k]):
+            return f"{RECORD_FILE} 的 {k} 不是有效雜湊：{record.get(k)!r}"
+    if record["環敏NGIS_csv_sha256"] != csv_sha:
         return "查詢紀錄綁定的 CSV 與目前的 環敏NGIS.csv 不同（重跑過、被改或截斷）"
-    cells, bad = {}, []
+    if shp_sha is not None and record["基地shp_sha256"] != shp_sha:
+        return "查詢紀錄綁定的基地 shp 與目前的基地 shp 不同（基地已變更，請重跑 ngis_sensitive.py）"
+    if not record["紀錄"]:
+        return f"{RECORD_FILE} 沒有任何紀錄列"
+    cells = {}
     for r in record["紀錄"]:
         if not isinstance(r, dict):
             return f"{RECORD_FILE} 紀錄列格式不合"
-        k = (str(r.get("案場", "")), str(r.get("層級", "")))
-        if k in cells:
-            return f"{RECORD_FILE} 有重複的案場×層級：{k}"
-        cells[k] = str(r.get("狀態", ""))
+        s, lv, st = r.get("案場"), r.get("層級"), r.get("狀態")
+        if not isinstance(s, str) or not s.strip():
+            return f"{RECORD_FILE} 有紀錄列缺案場"
+        if lv not in need:
+            return f"{RECORD_FILE} 有不明層級的紀錄列：{s} {lv!r}"
+        if (s, lv) in cells:
+            return f"{RECORD_FILE} 有重複的案場×層級：{(s, lv)}"
+        if not _is_time(r.get("時間")):
+            return f"{RECORD_FILE} {s}{lv} 時間缺漏或格式錯誤"
+        cells[(s, lv)] = r
     sites = {s for s, _ in cells}
-    if not sites or sites != csv_sites:
+    if sites != csv_sites:
         return f"查詢紀錄案場 {sorted(sites)} 與 CSV 案場 {sorted(csv_sites)} 不一致"
-    for s in sites:
+    bad = []
+    for s in sorted(sites):
         for lv in need:
-            st = cells.get((s, str(lv)))
+            r = cells.get((s, lv))
+            st = r.get("狀態") if r else None
             if st not in ("已查有命中", "已查零命中"):
                 bad.append(f"{s}{lv}：{st or '缺紀錄'}")
+                continue
+            if not all(_is_count(r.get(c)) for c in _COUNTS):
+                return f"{RECORD_FILE} {s}{lv} 計數缺漏或不是非負整數：{ {c: r.get(c) for c in _COUNTS} }"
+            if r["缺幾何"] or (st == "已查有命中") != (r["命中數"] > 0):
+                return f"{RECORD_FILE} {s}{lv} 狀態與計數矛盾（{st}，命中數 {r['命中數']}，缺幾何 {r['缺幾何']}）"
     return ("查詢未完成：" + "、".join(bad[:6])) if bad else ""
 
 
-def load_ngis(rows: list[dict] | None, record=None, csv_sha: str = "") -> dict:
+def load_ngis(rows: list[dict] | None, record=None, csv_sha: str = "", shp_sha: str | None = None) -> dict:
     """環敏NGIS.csv 列＋查詢紀錄 → {"狀態": 已查／完成狀態不明／未查, "圖層": {名稱: 合計面積}, "說明"}。
 
     CSV 只用來取面積：欄位缺漏、面積非數字／NaN／負數一律 InputError；占位列面積須為 0。
@@ -131,7 +187,7 @@ def load_ngis(rows: list[dict] | None, record=None, csv_sha: str = "") -> dict:
                 raise InputError(f"環敏NGIS.csv 第 {i} 列為占位列，面積卻是 {a}")
             continue
         layers[n] = layers.get(n, 0.0) + a
-    why = check_record(record, csv_sha, sites)
+    why = check_record(record, csv_sha, sites, shp_sha)
     if why:
         return {"狀態": "完成狀態不明", "圖層": layers, "說明": why}
     return {"狀態": "已查", "圖層": layers, "說明": ""}
@@ -185,11 +241,12 @@ def validate(formal: list[dict]) -> None:
         raise InputError(f"正式查詢結果項目重複：{dup}")
 
 
-def reconcile(formal: list[dict], ngis_rows: list[dict] | None, record=None, csv_sha: str = "") -> list[dict]:
+def reconcile(formal: list[dict], ngis_rows: list[dict] | None, record=None, csv_sha: str = "",
+              shp_sha: str | None = None) -> list[dict]:
     """純函式：逐項對帳。ngis_rows=None 表示 NGIS 未查；record＝環敏NGIS_查詢紀錄.json 內容，
     csv_sha＝目前 環敏NGIS.csv 的 SHA-256（與紀錄綁定值比對）。"""
     validate(formal)
-    ng = load_ngis(ngis_rows, record, csv_sha)
+    ng = load_ngis(ngis_rows, record, csv_sha, shp_sha)
     layers, queried = ng["圖層"], ng["狀態"] == "已查"
     unknown = ng["狀態"] == "完成狀態不明"
     used, out = set(), []
@@ -259,6 +316,11 @@ def main(argv=None) -> int:
         record = json.loads(rec_p.read_text(encoding="utf-8")) if rec_p.exists() else None
     except (OSError, ValueError):
         record = "讀不出"                     # 非 dict → check_record 判格式不合
+    # 基地 shp 目前的雜湊（紀錄記有基地 shp 路徑且檔案仍在才比對；改過基地＝舊查詢不算數）
+    shp_sha = None
+    shp_p = Path(record["基地shp"]) if isinstance(record, dict) and isinstance(record.get("基地shp"), str) else None
+    if shp_p is not None and shp_p.is_file():
+        shp_sha = hashlib.sha256(shp_p.read_bytes()).hexdigest()
     if a.template:
         try:
             layers = load_ngis(ngis_rows)["圖層"]
@@ -278,7 +340,7 @@ def main(argv=None) -> int:
     if ngis_rows is None:
         print(f"[環敏對帳] ⚠ 找不到 {ngis_p}，NGIS 視為未查，全部項目列須確認")
     try:
-        rows = reconcile(_read(Path(a.formal)), ngis_rows, record, csv_sha)
+        rows = reconcile(_read(Path(a.formal)), ngis_rows, record, csv_sha, shp_sha)
     except (InputError, OSError, KeyError) as e:
         print(f"[環敏對帳] 輸入錯誤：{e}"); return 3
     out = case / "環敏對帳.csv"

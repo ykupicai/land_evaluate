@@ -339,6 +339,26 @@ def test_bad_sha_record_is_unknown_not_modified(tmp_path):
             deck.init(str(tmp_path), 'r.pptx')
 
 
+def test_bad_asset_hash_is_unknown_not_updated(tmp_path):
+    """R6-7：圖檔清單的雜湊為 null／壞字串、路徑空白，或內容檔／引擎雜湊有值但無效 → 無法確認，
+    不可說成「圖檔已更新」；舊紀錄缺內容檔雜湊（空字串）仍照舊判定。"""
+    import hashlib
+    import json
+    p = tmp_path / 'r.pptx'
+    Presentation().save(p)
+    (tmp_path / 'a.png').write_bytes(b'png')
+    good = hashlib.sha256(p.read_bytes()).hexdigest()
+    for extra in ({'assets': {'a.png': None}}, {'assets': {'a.png': 'zz'}}, {'assets': {'': 'a' * 64}},
+                  {'build_deck_sha256': 'bad'}, {'deck_layout_sha256': 123}):
+        (tmp_path / 'r.pptx.sha256.json').write_text(json.dumps({'pptx_sha256': good, **extra}), encoding='utf-8')
+        st, why = deck.deck_state(str(p))
+        assert st == '無法確認' and '圖檔已更新' not in why, (extra, st, why)
+    (tmp_path / 'r.pptx.sha256.json').write_text(json.dumps(
+        {'pptx_sha256': good, 'build_deck_sha256': '', 'assets': {'a.png': 'b' * 64}}), encoding='utf-8')
+    st, why = deck.deck_state(str(p))
+    assert '圖檔已更新：a.png' in why                     # 有效基準且真的不同 → 照實報
+
+
 def test_save_rechecks_target_after_init(tmp_path):
     """R5-8：init 後目標檔才出現或被修改，save 擋下；force 時放行。"""
     deck.init(str(tmp_path), 's.pptx')

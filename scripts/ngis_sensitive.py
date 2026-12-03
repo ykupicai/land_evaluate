@@ -61,6 +61,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 LEVELS = ("一級", "二級")
 RECORD_FILE = "環敏NGIS_查詢紀錄.json"
+RECORD_VERSION = 2          # 與 env_reconcile.RECORD_VERSION 一致（R6-1 定版 schema）
 SKILL = skill_path("ngis-sensitive", "scripts")
 
 # ★ NGIS 已知涵蓋落差清單（2026-08-06 建，七股土資場案實錯）——這幾類 NGIS 曾經
@@ -209,13 +210,33 @@ def main():
     if not groups:
         groups["全案"] = unary_union(g.geometry.values)
 
+    # R6-2（2026-12-03）：開跑先把查詢紀錄改成「進行中」，讓上一次的成功紀錄立即失效；
+    # 之後任何一步中斷（token、網路、回應壞掉、寫檔失敗），留下的都不是「完成」，對帳一律判完成狀態不明。
+    rp = case_dir / RECORD_FILE
+    head = {"版本": RECORD_VERSION, "run_id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
+            "批次時間": datetime.now().isoformat(timespec="seconds"), "基地shp": str(shp.resolve())}
+    _write_record(rp, {**head, "批次狀態": "進行中", "紀錄": []})
+
     ngis, overlay = _load_skill()
-    token = ngis.fetch_token()
+    try:
+        token = ngis.fetch_token()
+    except Exception as exc:  # noqa: BLE001 — 任何取 token 失敗都要留下批次失敗紀錄
+        _write_record(rp, {**head, "批次狀態": "失敗", "錯誤": f"取 token 失敗：{type(exc).__name__}: {exc}",
+                           "紀錄": []})
+        sys.exit(f"[ngis] 取 token 失敗（{type(exc).__name__}: {exc}），已記入 {RECORD_FILE}；請稍後重跑")
     print(f"[ngis] token 取得成功；分析 {len(groups)} 組（{'逐案場' if a.per_site else '整份基地'}）")
 
     all_rows, result, records = [], {}, []
     for sid, geom in groups.items():
-        res = overlay.analyze(rings_of(geom), token=token, min_area=a.min_area)
+        try:
+            res = overlay.analyze(rings_of(geom), token=token, min_area=a.min_area)
+            if not isinstance(res, dict) or not isinstance(res.get("hits"), list):
+                raise TypeError(f"overlay.analyze 回傳格式不符：{str(res)[:120]}")
+        except Exception as exc:  # noqa: BLE001 — 網路、JSON、回應錯型等一律記為該案場兩級失敗
+            err = f"{type(exc).__name__}: {exc}"
+            print(f"  ✖ {sid} 查詢失敗：{err}")
+            res = {"site_area": geom.area, "hits": [], "total_overlap_ratio": 0.0,
+                   "levels": {lv: {"狀態": "失敗", "錯誤": err} for lv in LEVELS}}
         result[sid] = res
         hits = res["hits"]
         lv_status = res.get("levels")
@@ -261,14 +282,11 @@ def main():
     # 每個「案場 × 應查層級」一筆狀態，綁定本次 CSV 與基地雜湊；**最後寫、先寫暫存檔再改名**，
     # 中斷時不留半份。env_reconcile 只認這份紀錄判斷「未命中＝已查零命中」。
     # ⚠ 伺服器正常回應卻少回某圖層，本機無從得知（NGIS 已知涵蓋落差，見 KNOWN_GAPS）。
-    rec = {"run_id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
-           "應查層級": list(LEVELS), "圖層範圍": "layers=all", "min_area": a.min_area,
+    rec = {**head, "批次狀態": "完成",
+           "應查層級": list(LEVELS), "圖層範圍": "layers=all", "min_area": float(a.min_area),
            "基地shp_sha256": _sha256(shp), "環敏NGIS_csv_sha256": _sha256(case_dir / "環敏NGIS.csv"),
            "紀錄": records}
-    rp = case_dir / RECORD_FILE
-    tmp = rp.with_suffix(".tmp")
-    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, rp)
+    _write_record(rp, rec)
     print(f"→ {case_dir / '環敏NGIS.csv'}")
     print(f"→ {case_dir / '環敏NGIS.json'}")
     print(f"→ {rp}")
@@ -280,6 +298,13 @@ def main():
     if failed:
         print(f"✖ {len(failed)} 個「案場×層級」查詢未完成（已記入 {RECORD_FILE}），該部分的「無套疊」不可採信，請重跑")
         sys.exit(1)
+
+
+def _write_record(rp: Path, rec: dict) -> None:
+    """先寫暫存檔再改名，中斷時不留半份。"""
+    tmp = rp.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, rp)
 
 
 def _sha256(p) -> str:

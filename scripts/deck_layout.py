@@ -224,6 +224,16 @@ def load_sha_record(meta_path: str):
         return None, "產出雜湊紀錄沒有有效的簡報雜湊（pptx_sha256），無比對基準"
     if "assets" in rec and not isinstance(rec["assets"], dict):
         return None, "產出雜湊紀錄的圖檔清單格式不合"
+    # R6-7（2026-12-03）：圖檔清單逐項驗——路徑須為非空字串、雜湊須為有效 SHA-256；
+    # 壞掉或空白的基準一律判無法確認，不可再從無效基準推出「圖檔已更新」
+    bad = [str(k) for k, v in (rec.get("assets") or {}).items()
+           if not isinstance(k, str) or not k.strip() or not _is_sha(v)]
+    if bad:
+        return None, f"產出雜湊紀錄的圖檔雜湊無效（{'、'.join(bad[:5])}），無比對基準"
+    for k in ("build_deck_sha256", "deck_layout_sha256"):
+        v = rec.get(k)
+        if v not in (None, "") and not _is_sha(v):   # 舊紀錄可缺或空字串（＝未記錄），有值就要有效
+            return None, f"產出雜湊紀錄的 {k} 不是有效雜湊，無比對基準"
     return rec, ""
 
 

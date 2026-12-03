@@ -13,11 +13,21 @@ SLIDE = "地質敏感區（山崩與地滑）1140603"
 SHA = "a" * 64
 
 
+def _cell(s, lv, st):
+    hit = 1 if st == "已查有命中" else 0
+    row = {"案場": s, "層級": lv, "狀態": st, "時間": "2026-12-03T10:00:00"}
+    if st.startswith("已查"):
+        row.update({"identify筆數": hit, "命中數": hit, "缺幾何": 0, "門檻過濾": 0})
+    return row
+
+
 def record(*cells, sha=SHA, levels=("一級", "二級")):
-    """查詢紀錄；cells＝(案場, 層級, 狀態)，預設 S001 兩級皆已查。"""
+    """查詢紀錄（schema 第 2 版）；cells＝(案場, 層級, 狀態)，預設 S001 兩級皆已查。"""
     cells = cells or (("S001", "一級", "已查有命中"), ("S001", "二級", "已查有命中"))
-    return {"應查層級": list(levels), "環敏NGIS_csv_sha256": sha,
-            "紀錄": [{"案場": s, "層級": lv, "狀態": st} for s, lv, st in cells]}
+    return {"版本": 2, "批次狀態": "完成", "run_id": "20261203100000", "批次時間": "2026-12-03T10:00:00",
+            "基地shp": "x.shp", "應查層級": list(levels), "圖層範圍": "layers=all", "min_area": 0.01,
+            "基地shp_sha256": "c" * 64, "環敏NGIS_csv_sha256": sha,
+            "紀錄": [_cell(s, lv, st) for s, lv, st in cells]}
 
 
 def rec(formal, ngis=None, rcd=None):
@@ -130,3 +140,64 @@ def test_hit_is_evidence_and_placeholders_validated():
     r = rec([_f("自然保留區", "無")], [{"案場": "S001", "圖層名稱": E.PENDING_ROW, "重疊面積_m2": "0"}],
             record(("S001", "一級", "失敗"), ("S001", "二級", "已查零命中")))[0]
     assert "完成狀態不明" in r["對帳結果"]
+
+
+def _drop(k):
+    def f(r):
+        r.pop(k)
+    return f
+
+
+def _row(k, v=None, drop=False):
+    def f(r):
+        if drop:
+            r["紀錄"][0].pop(k)
+        else:
+            r["紀錄"][0][k] = v
+    return f
+
+
+@pytest.mark.parametrize("mutate, why", [
+    *[(_drop(k), "") for k in ("版本", "批次狀態", "run_id", "批次時間", "圖層範圍", "min_area",
+                                "基地shp_sha256", "環敏NGIS_csv_sha256")],
+    (lambda r: r.update(版本=1), "版本不符"),                                    # 舊版紀錄要重跑
+    (lambda r: r.update(批次狀態="進行中"), "批次狀態"),                           # 中斷留下的
+    (lambda r: r.update(批次狀態="失敗", 錯誤="取 token 失敗"), "token"),
+    (lambda r: r.update(應查層級=["一級", "二級", "三級"]), "不明層級"),
+    (lambda r: r.update(應查層級=["一級", "二級", "二級"]), "不明層級"),
+    (lambda r: r.update(min_area=-1), "min_area"),
+    (lambda r: r.update(min_area=float("nan")), "min_area"),
+    (lambda r: r.update(min_area=True), "min_area"),
+    (lambda r: r.update(基地shp_sha256="xyz"), "不是有效雜湊"),
+    (lambda r: r.update(批次時間="昨天"), "批次時間"),
+    (lambda r: r.update(紀錄=[]), "沒有任何紀錄列"),
+    (lambda r: r["紀錄"].append(_cell("S001", "三級", "失敗")), "不明層級"),    # 未知層級失敗列
+    (_row("案場", ""), "缺案場"),
+    (_row("時間", "x"), "時間"),
+    (_row("時間", drop=True), "時間"),
+    *[(_row(c, drop=True), "計數") for c in ("identify筆數", "命中數", "缺幾何", "門檻過濾")],
+    (_row("命中數", "1"), "計數"),
+    (_row("命中數", 1.5), "計數"),
+    (_row("命中數", True), "計數"),
+    (_row("命中數", -1), "計數"),
+    (_row("命中數", 0), "矛盾"),                                                 # 有命中卻 0
+    (_row("缺幾何", 2), "矛盾"),
+])
+def test_record_schema_rejects_each_field(mutate, why):
+    """R6-1：逐欄刪除／錯型／狀態矛盾都判完成狀態不明，不可當成正常紀錄。"""
+    r = record()
+    mutate(r)
+    out = E.reconcile([_f("自然保留區", "無")], NGIS, r, SHA)[0]
+    assert "完成狀態不明" in out["對帳結果"] and why in out["對帳結果"], out["對帳結果"]
+
+
+def test_record_zero_hit_counts_and_shp_binding():
+    r = record(("S001", "一級", "已查零命中"), ("S001", "二級", "已查零命中"))
+    ok = E.reconcile([_f("自然保留區", "無")], NGIS, r, SHA)[0]
+    assert ok["對帳結果"] == "一致"
+    r["紀錄"][0]["命中數"] = 3                                                    # 零命中卻有命中數
+    assert "矛盾" in E.reconcile([_f("自然保留區", "無")], NGIS, r, SHA)[0]["對帳結果"]
+    r = record()
+    assert "一致" == E.reconcile([_f("自然保留區", "無")], NGIS, r, SHA, "c" * 64)[0]["對帳結果"]
+    out = E.reconcile([_f("自然保留區", "無")], NGIS, r, SHA, "d" * 64)[0]["對帳結果"]
+    assert "基地 shp 與目前" in out                                               # 基地改過
