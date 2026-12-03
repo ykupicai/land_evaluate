@@ -152,3 +152,45 @@ def test_site_analyze_error_records_failure(tmp_path, monkeypatch):
     assert rec["批次狀態"] == "完成"
     assert {r["狀態"] for r in rec["紀錄"]} == {"失敗"} and len(rec["紀錄"]) == 2
     assert ng["狀態"] == "完成狀態不明" and "查詢未完成" in ng["說明"]
+
+# ── R6-3（2026-12-04）：基地附近的範圍讀不懂＝失敗，不可當零命中；離基地遠的照舊略過 ──────
+_M0 = overlay.geo.tm2_to_merc(170000, 2540000)
+_M1 = overlay.geo.tm2_to_merc(170100, 2540100)
+
+
+def _sq(x0, y0, x1, y1):
+    return [[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]
+
+
+@pytest.mark.parametrize("rings", [
+    [[[_M0[0], _M0[1]], [_M1[0], _M1[1]]]],                              # 只有兩個點
+    [[["a", "b"], ["c", "d"], ["e", "f"], ["a", "b"]]],                   # 座標不是數字
+    [[[_M0[0], _M0[1]]] * 4],                                             # 面積為零
+    "壞掉",                                                               # rings 型別錯
+])
+def test_unreadable_ring_near_site_fails_level(monkeypatch, rings):
+    monkeypatch.setattr(ngis, "query_polygon", lambda token, r, levels, return_geometry:
+                        {levels[0]: [{"layerName": "1-07自然保留區", "attributes": {}, "geometry": {"rings": rings}}]})
+    res = overlay.analyze(SITE, token="t")
+    st = res["levels"]["一級"]
+    assert st["狀態"] == "失敗（幾何無法判讀）" and st["幾何無法判讀"] >= 1, st
+
+
+def test_far_unreadable_ring_ignored_and_valid_hit_kept(monkeypatch):
+    far = [[_M0[0] + 1e5, _M0[1]], [_M0[0] + 1e5 + 1, _M0[1] + 1]]       # 離基地 100 km 的壞環
+    good = _sq(_M0[0] - 10, _M0[1] - 10, _M1[0] + 10, _M1[1] + 10)         # 涵蓋基地（ESRI 外環順時針）
+    monkeypatch.setattr(ngis, "query_polygon", lambda token, r, levels, return_geometry:
+                        {levels[0]: [{"layerName": "L", "attributes": {}, "geometry": {"rings": [far, good]}}]})
+    st = overlay.analyze(SITE, token="t")["levels"]["一級"]
+    assert st["狀態"] == "已查有命中" and st["幾何無法判讀"] == 0, st
+
+def test_base_read_failure_invalidates_old_success(tmp_path, monkeypatch):
+    """R10-1：讀基地 shp 失敗（內容未變、只是讀不出）也要讓舊成功紀錄失效。"""
+    case = _case(tmp_path, monkeypatch)
+    NS.main()
+    import geopandas as gpd
+    monkeypatch.setattr(gpd, "read_file", lambda *a, **k: (_ for _ in ()).throw(OSError("locked")))
+    with pytest.raises(OSError):
+        NS.main()
+    rec, ng = _check(case)
+    assert rec["批次狀態"] == "進行中" and ng["狀態"] == "完成狀態不明"

@@ -187,7 +187,13 @@ def main():
 
     case_dir = REPO / "outputs" / a.case
     case_dir.mkdir(parents=True, exist_ok=True)
-    shp = Path(a.shp) if a.shp else (case_dir / "cadastre" / "基地.shp")
+    shp = Path(a.shp) if a.shp else (case_dir / "cadastre" / "基地.shp")    # R6-2（2026-12-03）：開跑先把查詢紀錄改成「進行中」，讓上一次的成功紀錄立即失效；
+    # 之後任何一步中斷（讀基地、分組、token、網路、回應壞掉、寫檔失敗；R10-1 起移到讀基地之前），留下的都不是「完成」，對帳一律判完成狀態不明。
+    rp = case_dir / RECORD_FILE
+    head = {"版本": RECORD_VERSION, "run_id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
+            "批次時間": datetime.now().isoformat(timespec="seconds"), "基地shp": str(shp.resolve())}
+    _write_record(rp, {**head, "批次狀態": "進行中", "紀錄": []})
+
     if not shp.exists():
         sys.exit(f"[ngis] 找不到基地 shp：{shp}\n  先跑 ⓪a（cadastre_fetch.py fetch）")
 
@@ -210,12 +216,6 @@ def main():
     if not groups:
         groups["全案"] = unary_union(g.geometry.values)
 
-    # R6-2（2026-12-03）：開跑先把查詢紀錄改成「進行中」，讓上一次的成功紀錄立即失效；
-    # 之後任何一步中斷（token、網路、回應壞掉、寫檔失敗），留下的都不是「完成」，對帳一律判完成狀態不明。
-    rp = case_dir / RECORD_FILE
-    head = {"版本": RECORD_VERSION, "run_id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
-            "批次時間": datetime.now().isoformat(timespec="seconds"), "基地shp": str(shp.resolve())}
-    _write_record(rp, {**head, "批次狀態": "進行中", "紀錄": []})
 
     ngis, overlay = _load_skill()
     try:
@@ -243,7 +243,7 @@ def main():
         for lv in LEVELS:
             st = (lv_status or {}).get(lv) or {"狀態": "失敗", "錯誤": "skill 未回報層級狀態（ngis-sensitive 版本過舊）"}
             records.append({"案場": sid, "層級": lv, "時間": datetime.now().isoformat(timespec="seconds"),
-                            **{k: st[k] for k in ("狀態", "錯誤", "identify筆數", "命中數", "缺幾何", "門檻過濾")
+                            **{k: st[k] for k in ("狀態", "錯誤", "identify筆數", "命中數", "缺幾何", "門檻過濾", "幾何無法判讀")
                                if k in st}})
             if not str(st["狀態"]).startswith("已查"):
                 print(f"  ✖ {sid} {lv}查詢{st['狀態']}：{st.get('錯誤') or str(st.get('缺幾何')) + ' 筆命中要素缺幾何'}")
